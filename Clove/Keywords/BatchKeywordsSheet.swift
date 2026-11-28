@@ -180,6 +180,7 @@ struct BatchKeywordsSheet: View {
                         ForEach(stagedKeywords, id: \.self) { keyword in
                             removableChip(
                                 keyword,
+                                background: Color.clove.surface.card,
                                 identifier: "clove.keywords.staged.\(keyword)"
                             ) {
                                 unstageKeyword(keyword)
@@ -267,8 +268,8 @@ struct BatchKeywordsSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+            .listRowBackground(theme.tokens.card.color)
             .listRowSeparator(.hidden)
         }
     }
@@ -282,10 +283,12 @@ struct BatchKeywordsSheet: View {
 
     private func removableChip(
         _ keyword: String,
+        background: CloveColour = Color.clove.surface.sheet,
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
         keywordChip(
+            background: background,
             accessibilityLabel: AppLocalization.format("Remove %@", language: language, keyword),
             identifier: identifier,
             action: action
@@ -301,6 +304,7 @@ struct BatchKeywordsSheet: View {
     }
 
     private func keywordChip<Label: View>(
+        background: CloveColour = Color.clove.surface.sheet,
         accessibilityLabel: String,
         identifier: String,
         action: @escaping () -> Void,
@@ -313,11 +317,11 @@ struct BatchKeywordsSheet: View {
                 .padding(.vertical, 7)
                 .frame(minHeight: 36)
                 .foregroundStyle(Color.clove.text.primary)
-                .background(Color.clove.surface.card, in: Capsule())
+                .background(background, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.clove.separator, lineWidth: 1))
                 .contentShape(Capsule())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .disabled(!canOperate)
         .opacity(canOperate ? 1 : 0.4)
         .accessibilityLabel(accessibilityLabel)

@@ -19,6 +19,7 @@ struct BatchRenameToast: View {
 struct BatchRenameDetailsSheet: View {
     let completed: CompletedBatchRename
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.cloveTheme) private var theme
     @Environment(\.appLanguage) private var language
 
     var body: some View {
@@ -59,10 +60,20 @@ struct BatchRenameDetailsSheet: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button(AppLocalization.string("Done", language: language)) { dismiss() }
-                .buttonStyle(MoveSheetButtonStyle(secondary: true))
+            Button {
+                dismiss()
+            } label: {
+                Text(AppLocalization.string("Done", language: language))
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(theme.tokens.accent.color)
         }
         .padding(20).padding(.top, 12)
+        .tint(theme.tokens.accent.color)
         .foregroundStyle(Color.clove.text.primary)
         .background(Color.clove.surface.sheet)
         .presentationBackground(Color.clove.surface.sheet)

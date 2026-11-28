@@ -7,12 +7,14 @@ struct MoveRejectsSheet: View {
     let flow: MoveRejectsFlow
     @Environment(SettingsStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.cloveTheme) private var theme
     @Environment(\.appLanguage) private var language
 
     var body: some View {
         content
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .tint(theme.tokens.accent.color)
             .foregroundStyle(Color.clove.text.primary)
             .background(Color.clove.surface.sheet)
             .presentationBackground(Color.clove.surface.sheet)
@@ -86,12 +88,21 @@ struct MoveRejectsSheet: View {
                 Text(refused).font(.footnote).foregroundStyle(Color.clove.reject)
                     .accessibilityIdentifier("clove.moves.refused")
             }
-            Button(AppLocalization.string("Move", language: language)) {
+            Button {
                 flow.move(plan) { dismiss() }
+            } label: {
+                Text(AppLocalization.string("Move", language: language))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(primaryActionForeground)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(MoveSheetButtonStyle())
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(theme.tokens.accent.color)
             .disabled(plan.photoCount == 0)
             .accessibilityIdentifier("clove.moves.confirm")
+            .reportHeaderControlFrame("clove.moves.confirm")
         }
     }
 
@@ -119,39 +130,30 @@ struct MoveRejectsSheet: View {
     private func failure(_ message: String, identifier: String) -> some View {
         VStack(spacing: 20) {
             Text(message).accessibilityIdentifier("clove.moves.\(identifier)")
-            Button(AppLocalization.string("Cancel", language: language), role: .cancel) {
+            Button(role: .cancel) {
                 dismiss()
+            } label: {
+                Text(AppLocalization.string("Cancel", language: language))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(primaryActionForeground)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(MoveSheetButtonStyle())
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(theme.tokens.accent.color)
             .accessibilityIdentifier("clove.moves.cancel")
+            .reportHeaderControlFrame("clove.moves.cancel")
         }
+    }
+
+    private var primaryActionForeground: Color {
+        GridAllReviewedView.pillForegroundToken(on: theme.tokens.accent, in: theme).color
     }
 
     private var isMoving: Bool {
         if case .moving = flow.stage { return true }
         return false
-    }
-}
-
-/// The full-width action shared by the confirmation and failure-details sheets.
-struct MoveSheetButtonStyle: ButtonStyle {
-    var secondary = false
-    @Environment(\.cloveTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(secondary ? Color.clove.accent : primaryForeground)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(secondary ? Color.clove.surface.card : Color.clove.accent, in: Capsule())
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .animation(
-                CloveMotion.micro(reduceMotion: reduceMotion), value: configuration.isPressed)
-    }
-
-    private var primaryForeground: CloveColour {
-        theme.appearance == .dark ? Color.clove.text.primary : Color.clove.bg.canvas
     }
 }
 

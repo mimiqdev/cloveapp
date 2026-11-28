@@ -234,7 +234,10 @@ struct MetadataFilterSheet: View {
         selected: String?,
         includesSummary: Bool
     ) -> some View {
-        Section {
+        let selectedForeground = GridAllReviewedView.pillForegroundToken(
+            on: theme.tokens.accent, in: theme
+        ).color
+        return Section {
             MetadataChipLayout(spacing: 8) {
                 ForEach(keywords, id: \.value) { option in
                     let isSelected = selected == option.value
@@ -248,18 +251,25 @@ struct MetadataFilterSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(
                                     isSelected
-                                        ? Color.white.opacity(0.85)
+                                        ? selectedForeground.opacity(0.85)
                                         : theme.tokens.secondaryText.color)
                         }
                         .font(.subheadline)
-                        .foregroundStyle(isSelected ? Color.white : theme.tokens.primaryText.color)
+                        .foregroundStyle(
+                            isSelected ? selectedForeground : theme.tokens.primaryText.color
+                        )
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .frame(minHeight: 36)
                         .background(
-                            isSelected ? Color.clove.accent : Color.clove.surface.card,
+                            isSelected ? Color.clove.accent : Color.clove.surface.sheet,
                             in: Capsule()
                         )
+                        .overlay {
+                            if !isSelected {
+                                Capsule().strokeBorder(Color.clove.separator, lineWidth: 1)
+                            }
+                        }
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -269,8 +279,8 @@ struct MetadataFilterSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+            .listRowBackground(theme.tokens.card.color)
             .listRowSeparator(.hidden)
         } header: {
             sectionHeader(

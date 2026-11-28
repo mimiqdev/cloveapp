@@ -871,7 +871,7 @@ struct SettingsAdaptiveTests {
         #expect(ipad.columnSpacing == ThemePickerLayout.maxColumnSpacing)
     }
 
-    @Test func appearanceSettingsUsesSeparateCheckmarkListAndUnboxedThemeSection() async throws {
+    @Test func appearanceSettingsUsesSeparateCheckmarkListAndInsetGroupedThemeCard() async throws {
         let scene = try #require(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let store = SettingsStore(
@@ -879,56 +879,126 @@ struct SettingsAdaptiveTests {
             rememberedAdvanceStorage: SampleSettingsStorage(),
             physicalMemory: 8 * 1024 * 1024 * 1024)
 
-        for width in [CGFloat(320), CGFloat(390), CGFloat(680), CGFloat(1024)] {
-            let host = UIHostingController(
-                rootView: List {
-                    AppearanceSettingsSections(showsCategoryTitle: width >= 680)
+        for theme in [CloveTheme.light, .dark, .darkroom] {
+            let expectedSheet = try renderedRGBA(theme.tokens.sheet.color)
+            let expectedCard = try renderedRGBA(theme.tokens.card.color)
+            let expectedAccent = try renderedRGBA(theme.tokens.accent.color)
+
+            for width in [CGFloat(320), CGFloat(390), CGFloat(680), CGFloat(1024)] {
+                let host = UIHostingController(
+                    rootView: List {
+                        AppearanceSettingsSections(showsCategoryTitle: width >= 680)
+                    }
+                    .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.clove.surface.sheet)
+                    .environment(store)
+                    .environment(\.cloveTheme, theme)
+                    .environment(
+                        \.colorScheme, theme.appearance == .dark ? .dark : .light))
+                host.traitOverrides.horizontalSizeClass = width >= 680 ? .regular : .compact
+                host.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
+
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(x: 0, y: 0, width: width, height: 844)
+                window.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
+                window.rootViewController = host
+                window.makeKeyAndVisible()
+                defer {
+                    window.isHidden = true
+                    window.rootViewController = nil
                 }
-                .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
-                .background(Color.clove.surface.sheet)
-                .environment(store)
-                .environment(\.cloveTheme, .light))
-            host.traitOverrides.horizontalSizeClass = width >= 680 ? .regular : .compact
 
-            let window = UIWindow(windowScene: scene)
-            window.frame = CGRect(x: 0, y: 0, width: width, height: 844)
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer {
-                window.isHidden = true
-                window.rootViewController = nil
-            }
-
-            try await waitForLayout("appearance settings list did not settle at width \(width)") {
-                host.view.setNeedsLayout()
-                host.view.layoutIfNeeded()
-                guard
-                    let collection = self.findSubviews(ofType: UICollectionView.self, in: window)
-                        .first
-                else {
-                    return false
+                try await waitForLayout(
+                    "appearance settings list did not settle at width \(width) for \(theme.id)"
+                ) {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    guard
+                        let collection = self.findSubviews(
+                            ofType: UICollectionView.self, in: window
+                        ).first,
+                        collection.numberOfSections == 2,
+                        collection.numberOfItems(inSection: 0) == 3,
+                        collection.numberOfItems(inSection: 1) == 1,
+                        let themeCell = collection.cellForItem(
+                            at: IndexPath(item: 0, section: 1))
+                    else {
+                        return false
+                    }
+                    let cellFrame = themeCell.convert(themeCell.bounds, to: window)
+                    guard cellFrame.width > 0, cellFrame.height > 0 else { return false }
+                    let snapshot = self.windowPixels(from: window)
+                    let scanY = Int(cellFrame.minY.rounded()) + 24
+                    let minX = Int(cellFrame.minX.rounded())
+                    let maxX = Int(cellFrame.maxX.rounded())
+                    return (minX + 2..<maxX - 2).contains { x in
+                        !self.rgbaClose(
+                            snapshot.pixel(x: x, y: scanY), expectedCard, tolerance: 8)
+                    }
                 }
-                return collection.numberOfSections == 2
-                    && collection.numberOfItems(inSection: 0) == 3
-                    && collection.numberOfItems(inSection: 1) == 1
-                    && !collection.visibleCells.isEmpty
+
+                let collection = try #require(
+                    findSubviews(ofType: UICollectionView.self, in: window).first)
+                #expect(collection.numberOfSections == 2)
+                #expect(collection.numberOfItems(inSection: 0) == 3)
+                #expect(collection.numberOfItems(inSection: 1) == 1)
+                #expect(collection.contentSize.width <= collection.bounds.width + 1)
+
+                // Section 1 (THEME) row sits inside a standard native `.insetGrouped` card with
+                // `theme.tokens.card.color` fill and 16 pt padding so tiles never clip on corners.
+                let themeCell = try #require(
+                    collection.cellForItem(at: IndexPath(item: 0, section: 1)))
+                let cellFrame = themeCell.convert(themeCell.bounds, to: window)
+                let snapshot = windowPixels(from: window)
+                let minX = Int(cellFrame.minX.rounded())
+                let maxX = Int(cellFrame.maxX.rounded())
+                let minY = Int(cellFrame.minY.rounded())
+
+                assertRGBAClose(
+                    snapshot.pixel(x: minX + 1, y: minY + 1), expectedSheet,
+                    "\(theme.id) width \(width): theme card top-left corner should show sheet")
+                assertRGBAClose(
+                    snapshot.pixel(x: minX + 10, y: minY + 10), expectedCard,
+                    "\(theme.id) width \(width): theme card padding should keep tile clear of corner clip"
+                )
+                assertRGBAClose(
+                    snapshot.pixel(x: maxX - 10, y: minY + 10), expectedCard,
+                    "\(theme.id) width \(width): theme card top-right padding should be card")
+
+                // Default tile is selected: verify no accent stroke touches the outer 12 pt card
+                // margin and verify symmetric horizontal centering across the card.
+                let scanY = minY + 24
+                var leftTileX: Int?
+                var rightTileX: Int?
+                for x in (minX + 2)..<(maxX - 2) {
+                    let px = snapshot.pixel(x: x, y: scanY)
+                    if !rgbaClose(px, expectedCard, tolerance: 8) {
+                        if leftTileX == nil { leftTileX = x }
+                        rightTileX = x
+                    }
+                    if x < minX + 12 || x > maxX - 12 {
+                        #expect(
+                            !rgbaClose(px, expectedAccent, tolerance: 16),
+                            "\(theme.id) width \(width): tile accent reached x=\(x) inside corner clip margin"
+                        )
+                    }
+                }
+                let firstContentX = try #require(leftTileX)
+                let lastContentX = try #require(rightTileX)
+                let leftMargin = firstContentX - minX
+                let rightMargin = maxX - 1 - lastContentX
+                #expect(
+                    leftMargin >= 15,
+                    "\(theme.id) width \(width): left tile margin \(leftMargin) < 15")
+                #expect(
+                    rightMargin >= 15,
+                    "\(theme.id) width \(width): right tile margin \(rightMargin) < 15")
+                #expect(
+                    abs(leftMargin - rightMargin) <= 3,
+                    "\(theme.id) width \(width): theme grid not centered (left \(leftMargin) vs right \(rightMargin))"
+                )
             }
-
-            let collection = try #require(
-                findSubviews(ofType: UICollectionView.self, in: window).first)
-            #expect(collection.numberOfSections == 2)
-            #expect(collection.numberOfItems(inSection: 0) == 3)
-            #expect(collection.numberOfItems(inSection: 1) == 1)
-            #expect(collection.contentSize.width <= collection.bounds.width + 1)
-
-            // Section 1 (THEME) row sits unboxed directly on `surface/sheet` with zero card fill.
-            let themeCell = try #require(
-                collection.cellForItem(at: IndexPath(item: 0, section: 1)))
-            let bgColor =
-                themeCell.backgroundConfiguration?.backgroundColor ?? themeCell.backgroundColor
-            let alpha = bgColor?.cgColor.alpha ?? 0
-            #expect(alpha == 0)
         }
     }
 

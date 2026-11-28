@@ -63,7 +63,7 @@ struct ThemeTile: View {
             width: Self.previewSize.width * scale,
             height: Self.previewSize.height * scale
         )
-        .background(Color.clove.surface.card, in: frameShape)
+        .background(Color.clove.surface.sheet, in: frameShape)
         .overlay {
             frameShape.strokeBorder(
                 isSelected ? Color.clove.accent : Color.clove.separator,
@@ -150,7 +150,7 @@ struct ThemeTile: View {
             Circle()
                 .fill(Color.clove.accent)
             Circle()
-                .stroke(Color.clove.surface.card, lineWidth: 1.5 * scale)
+                .stroke(Color.clove.surface.sheet, lineWidth: 1.5 * scale)
             Image(systemName: "checkmark")
                 .font(.system(size: 9.5 * scale, weight: .bold))
                 .foregroundStyle(Color.white)

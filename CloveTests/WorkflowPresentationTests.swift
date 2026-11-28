@@ -339,6 +339,146 @@ struct WorkflowPresentationTests {
         await renameTask.value
     }
 
+    @Test func moveRejectsSheetsPreserveNativeCapsuleHeightAndThemeContrast() async throws {
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let library = ControlledPhotoLibrary(rejected: ["a", "b"], stems: ["a", "b"])
+        let browsing = BrowsingModel(library: library)
+        browsing.openFolder()
+        let a = library.identity("a")
+        let fileA = RejectMoveFilePlan(
+            role: .primary,
+            source: URL(fileURLWithPath: "/Library/a.ARW"),
+            destination: URL(fileURLWithPath: "/Library/_Rejected/a.ARW"))
+        let failedCompleted = CompletedRejectMove(
+            result: RejectMoveResult(
+                id: RejectMoveBatchID(),
+                outcomes: [
+                    .failed(
+                        RejectMoveFailedSet(
+                            identity: a,
+                            failure: RejectMoveFailure(
+                                reason: .permissionLost, message: "Permission denied"),
+                            files: [fileA]))
+                ]),
+            rejectsFolderName: .defaultFolderName,
+            folder: browsing.state.folder,
+            openGeneration: browsing.openGeneration)
+
+        for theme in [CloveTheme.light, .dark, .darkroom] {
+            let flow = MoveRejectsFlow(browsing: browsing)
+            await flow.planIfNeeded(
+                configuration: RejectMoveConfiguration(settings: SettingsStore.sample.settings))
+
+            let confirmFrames = WorkflowFrameStore()
+            let confirmWindow = UIWindow(windowScene: scene)
+            confirmWindow.frame = CGRect(x: 0, y: 0, width: 393, height: 500)
+            let confirmHost = UIHostingController(
+                rootView: MoveRejectsSheet(flow: flow)
+                    .environment(SettingsStore.sample)
+                    .environment(\.appLanguage, .english)
+                    .environment(\.cloveTheme, theme)
+                    .environment(\.colorScheme, theme.appearance == .dark ? .dark : .light)
+                    .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
+                        confirmFrames.frames = $0
+                    })
+            confirmHost.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
+            confirmWindow.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
+            confirmWindow.rootViewController = confirmHost
+            confirmWindow.makeKeyAndVisible()
+            defer {
+                confirmWindow.isHidden = true
+                confirmWindow.rootViewController = nil
+            }
+
+            try await waitFor("MoveRejectsSheet confirm did not mount for \(theme.id)") {
+                confirmHost.view.setNeedsLayout()
+                confirmHost.view.layoutIfNeeded()
+                return confirmFrames.frames["clove.moves.confirm"] != nil
+            }
+            let confirmFrame = try #require(confirmFrames.frames["clove.moves.confirm"])
+            #expect(
+                confirmFrame.height >= 50,
+                "\(theme.id): Move button height \(confirmFrame.height) < 50")
+            let confirmImage = try renderWindowImage(confirmWindow)
+            let confirmFillPixel = try pixelRGBA(
+                in: confirmImage,
+                at: CGPoint(x: confirmFrame.minX + 28, y: confirmFrame.midY))
+            let expectedAccent = try renderedRGBA(theme.tokens.accent.color)
+            #expect(
+                rgbaDistance(confirmFillPixel, expectedAccent) < 30,
+                "\(theme.id): Move button fill \(confirmFillPixel) did not match accent \(expectedAccent)"
+            )
+
+            let detailsFrames = WorkflowFrameStore()
+            let detailsWindow = UIWindow(windowScene: scene)
+            detailsWindow.frame = CGRect(x: 0, y: 0, width: 393, height: 500)
+            let detailsHost = UIHostingController(
+                rootView: MoveRejectsDetailsSheet(browsing: browsing, completed: failedCompleted)
+                    .environment(\.appLanguage, .english)
+                    .environment(\.cloveTheme, theme)
+                    .environment(\.colorScheme, theme.appearance == .dark ? .dark : .light)
+                    .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
+                        detailsFrames.frames = $0
+                    })
+            detailsHost.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
+            detailsWindow.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
+            detailsWindow.rootViewController = detailsHost
+            detailsWindow.makeKeyAndVisible()
+            defer {
+                detailsWindow.isHidden = true
+                detailsWindow.rootViewController = nil
+            }
+
+            try await waitFor("MoveRejectsDetailsSheet did not mount for \(theme.id)") {
+                detailsHost.view.setNeedsLayout()
+                detailsHost.view.layoutIfNeeded()
+                return detailsFrames.frames["clove.moves.details.done"] != nil
+            }
+            let doneFrame = try #require(detailsFrames.frames["clove.moves.details.done"])
+            #expect(
+                doneFrame.height >= 50,
+                "\(theme.id): Details Done button height \(doneFrame.height) < 50")
+
+            let disabledBrowsing = BrowsingModel(library: TestLibrary.sample)
+            disabledBrowsing.openFolder()
+            let disabledFlow = MoveRejectsFlow(browsing: disabledBrowsing)
+            await disabledFlow.planIfNeeded(
+                configuration: RejectMoveConfiguration(
+                    rejectsFolderName: .defaultFolderName, isEnabled: false))
+            let cancelFrames = WorkflowFrameStore()
+            let cancelWindow = UIWindow(windowScene: scene)
+            cancelWindow.frame = CGRect(x: 0, y: 0, width: 393, height: 500)
+            let cancelHost = UIHostingController(
+                rootView: MoveRejectsSheet(flow: disabledFlow)
+                    .environment(SettingsStore.sample)
+                    .environment(\.appLanguage, .english)
+                    .environment(\.cloveTheme, theme)
+                    .environment(\.colorScheme, theme.appearance == .dark ? .dark : .light)
+                    .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
+                        cancelFrames.frames = $0
+                    })
+            cancelHost.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
+            cancelWindow.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
+            cancelWindow.rootViewController = cancelHost
+            cancelWindow.makeKeyAndVisible()
+            defer {
+                cancelWindow.isHidden = true
+                cancelWindow.rootViewController = nil
+            }
+
+            try await waitFor("MoveRejectsSheet failure did not mount for \(theme.id)") {
+                cancelHost.view.setNeedsLayout()
+                cancelHost.view.layoutIfNeeded()
+                return cancelFrames.frames["clove.moves.cancel"] != nil
+            }
+            let cancelFrame = try #require(cancelFrames.frames["clove.moves.cancel"])
+            #expect(
+                cancelFrame.height >= 50,
+                "\(theme.id): Cancel button height \(cancelFrame.height) < 50")
+        }
+    }
+
     @Test func errorBannerFloatsOverDimmedGridAndDetailWithoutVerticalLayoutShift() async throws {
         let scene = try #require(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

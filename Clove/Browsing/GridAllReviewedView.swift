@@ -268,28 +268,62 @@ struct GridAllReviewedView: View {
             VStack(spacing: 12) {
                 if summary.offersMoveRejects {
                     Button(action: onMoveRejects) {
-                        Text(summary.localizedMoveRejectsTitle(language: language))
+                        pillLabel(
+                            summary.localizedMoveRejectsTitle(language: language),
+                            foreground: Self.pillForegroundToken(
+                                on: theme.tokens.reject, in: theme
+                            ).color)
                     }
-                    .buttonStyle(AllReviewedPillButtonStyle(emphasis: .reject))
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(theme.tokens.reject.color)
                     .accessibilityIdentifier("clove.grid.allReviewed.moveRejects")
                     .reportHeaderControlFrame("clove.grid.allReviewed.moveRejects")
                 }
 
-                Button(action: onShowAll) {
-                    Text(summary.localizedShowAllTitle(language: language))
+                if summary.offersMoveRejects {
+                    Button(action: onShowAll) {
+                        pillLabel(
+                            summary.localizedShowAllTitle(language: language),
+                            foreground: theme.tokens.primaryText.color)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .tint(theme.tokens.primaryText.color)
+                    .accessibilityIdentifier("clove.grid.allReviewed.showAll")
+                    .reportHeaderControlFrame("clove.grid.allReviewed.showAll")
+                } else {
+                    Button(action: onShowAll) {
+                        pillLabel(
+                            summary.localizedShowAllTitle(language: language),
+                            foreground: Self.pillForegroundToken(
+                                on: theme.tokens.accent, in: theme
+                            ).color)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(theme.tokens.accent.color)
+                    .accessibilityIdentifier("clove.grid.allReviewed.showAll")
+                    .reportHeaderControlFrame("clove.grid.allReviewed.showAll")
                 }
-                .buttonStyle(
-                    AllReviewedPillButtonStyle(
-                        emphasis: summary.offersMoveRejects ? .secondary : .primary)
-                )
-                .accessibilityIdentifier("clove.grid.allReviewed.showAll")
-                .reportHeaderControlFrame("clove.grid.allReviewed.showAll")
             }
             .frame(maxWidth: 280)
         }
         .frame(maxWidth: 360)
         .padding(.horizontal, 24)
         .padding(.vertical, 24)
+    }
+
+    private func pillLabel(_ title: String, foreground: Color) -> some View {
+        Text(title)
+            .font(.body.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .contentShape(Rectangle())
     }
 
     static func pillForegroundToken(on fill: ThemeColour, in theme: CloveTheme) -> ThemeColour {
@@ -319,58 +353,5 @@ struct GridAllReviewedView: View {
         return 0.2126 * linearize(colour.red)
             + 0.7152 * linearize(colour.green)
             + 0.0722 * linearize(colour.blue)
-    }
-}
-
-private struct AllReviewedPillButtonStyle: ButtonStyle {
-    enum Emphasis {
-        case reject
-        case primary
-        case secondary
-    }
-
-    let emphasis: Emphasis
-
-    @Environment(\.cloveTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(foregroundColor)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 13)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(backgroundFill, in: Capsule())
-            .overlay {
-                if case .secondary = emphasis {
-                    Capsule().strokeBorder(Color.clove.separator, lineWidth: 1)
-                }
-            }
-            .contentShape(Capsule())
-            .opacity(configuration.isPressed ? 0.78 : 1)
-            .animation(
-                CloveMotion.micro(reduceMotion: reduceMotion), value: configuration.isPressed)
-    }
-
-    private var foregroundColor: Color {
-        switch emphasis {
-        case .reject:
-            GridAllReviewedView.pillForegroundToken(on: theme.tokens.reject, in: theme).color
-        case .primary:
-            GridAllReviewedView.pillForegroundToken(on: theme.tokens.accent, in: theme).color
-        case .secondary:
-            theme.tokens.primaryText.color
-        }
-    }
-
-    private var backgroundFill: Color {
-        switch emphasis {
-        case .reject: theme.tokens.reject.color
-        case .primary: theme.tokens.accent.color
-        case .secondary: theme.tokens.card.color
-        }
     }
 }
