@@ -32,7 +32,7 @@ struct ThemePickerLayout: Equatable, Sendable {
     }
 }
 
-/// The six paired theme family tiles in a responsive 3 × 2 unboxed grid.
+/// The six paired theme family tiles in a responsive 3 × 2 grid.
 ///
 /// Choosing a family preserves the active appearance mode (`Light`, `Dark`, or `System`).
 struct ThemePicker: View {
@@ -47,10 +47,7 @@ struct ThemePicker: View {
 
     @Environment(\.appLanguage) private var language
     @State private var measuredWidth: CGFloat = 0
-
-    private var layout: ThemePickerLayout {
-        ThemePickerLayout.resolve(availableWidth: availableWidth ?? measuredWidth)
-    }
+    @State private var measuredHeight: CGFloat = 0
 
     private var rows: [[ThemeFamily]] {
         let families = ThemeFamily.allCases
@@ -60,8 +57,49 @@ struct ThemePicker: View {
     }
 
     var body: some View {
-        let resolvedLayout = layout
-        VStack(alignment: .leading, spacing: ThemePickerLayout.rowSpacing) {
+        if let availableWidth {
+            tileGrid(layout: ThemePickerLayout.resolve(availableWidth: availableWidth))
+                .frame(maxWidth: .infinity, alignment: .center)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("clove.settings.appearance.picker")
+        } else {
+            let resolvedLayout = ThemePickerLayout.resolve(availableWidth: measuredWidth)
+            let fallbackHeight =
+                CGFloat(rows.count) * ThemeTile.tileSize.height
+                * max(0.5, min(1, resolvedLayout.scale))
+                + CGFloat(max(0, rows.count - 1)) * ThemePickerLayout.rowSpacing
+
+            // Measure container width on a zero-min-width clear probe so fixed-width tiles never
+            // lock the List row wider than narrow iPhone containers on initial layout or shrink.
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: measuredHeight > 0 ? measuredHeight : fallbackHeight)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.width
+                } action: { width in
+                    if width > 0, abs(measuredWidth - width) > 0.5 {
+                        measuredWidth = width
+                    }
+                }
+                .overlay(alignment: .center) {
+                    if measuredWidth > 0 {
+                        tileGrid(layout: resolvedLayout)
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                proxy.size.height
+                            } action: { height in
+                                if height > 0, abs(measuredHeight - height) > 0.5 {
+                                    measuredHeight = height
+                                }
+                            }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("clove.settings.appearance.picker")
+        }
+    }
+
+    private func tileGrid(layout resolvedLayout: ThemePickerLayout) -> some View {
+        VStack(alignment: .center, spacing: ThemePickerLayout.rowSpacing) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(alignment: .top, spacing: resolvedLayout.columnSpacing) {
                     ForEach(row) { family in
@@ -83,16 +121,6 @@ struct ThemePicker: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { width in
-            if abs(measuredWidth - width) > 0.5 {
-                measuredWidth = width
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("clove.settings.appearance.picker")
     }
 }
 

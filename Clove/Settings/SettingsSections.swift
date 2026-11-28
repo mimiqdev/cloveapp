@@ -65,8 +65,7 @@ struct AppearanceSettingsSections: View {
             ThemePicker(selection: store.settings.appearance.family) { family in
                 store.update { $0.appearance.family = family }
             }
-            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
-            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
             .listRowSeparator(.hidden)
         } header: {
             SettingsSectionHeader(
@@ -80,6 +79,7 @@ struct AppearanceSettingsSections: View {
             )
             .foregroundStyle(Color.clove.text.secondary)
         }
+        .listRowBackground(theme.tokens.card.color)
 
         SettingsSaveFailureSection()
     }

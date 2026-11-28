@@ -732,6 +732,7 @@ struct GridAllReviewedTests {
         for (theme, size) in [
             (CloveTheme.light, CGSize(width: 393, height: 844)),
             (CloveTheme.dark, CGSize(width: 393, height: 844)),
+            (CloveTheme.darkroom, CGSize(width: 393, height: 844)),
             (CloveTheme.catppuccinMocha, CGSize(width: 393, height: 380)),
         ] {
             let framesBox = AllReviewedFrameStore()
