@@ -126,6 +126,46 @@ class SmokeRunnerTests(unittest.TestCase):
         self.assertFalse(
             any(tool == "xcrun" and args[:2] == ["simctl", "create"] for tool, args in records))
 
+    def test_mixed_shard_with_duo_targets_keeps_default_phone_simulator(self):
+        tools = self.root / "bin"
+        (tools / "xcrun").write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+root = Path(os.environ["SMOKE_TEST_ROOT"])
+args = sys.argv[1:]
+with (root / "calls.jsonl").open("a") as f:
+    f.write(json.dumps(["xcrun", args]) + "\n")
+if args[:3] == ["simctl", "list", "runtimes"]:
+    print(json.dumps({"runtimes": [{"identifier": "runtime.ios", "version": "27.2",
+        "isAvailable": True, "platform": "iOS",
+        "supportedDeviceTypes": [{"name": "iPhone 17 Pro"}, {"name": "iPhone Duo"}]}]}))
+elif args[:2] == ["simctl", "create"]:
+    print("phone-1")
+''')
+        (tools / "xcrun").chmod(0o755)
+        (tools / "xcodebuild").write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+root = Path(os.environ["SMOKE_TEST_ROOT"])
+with (root / "calls.jsonl").open("a") as f:
+    f.write(json.dumps(["xcodebuild", sys.argv[1:]]) + "\n")
+''')
+        (tools / "xcodebuild").chmod(0o755)
+        result = subprocess.run(
+            ["bash", "scripts/smoke.sh", "flows",
+             "-only-testing:CloveUITests/CloveFlowTests/testAppearanceChoicePersistsAcrossLaunches",
+             "-only-testing:CloveUITests/CloveFlowTests/testDuoGridPhotoPreviewDockMarkAndFocusView",
+             "-only-testing:CloveUITests/CloveFlowTests/testDuoCoverToolbarMarkAndPickers"],
+            cwd=self.root, env=self.environment, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        records = [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
+        create_calls = [args for tool, args in records if tool == "xcrun" and args[:2] == ["simctl", "create"]]
+        self.assertEqual(len(create_calls), 1)
+        self.assertEqual(create_calls[0][3], "iPhone 17 Pro")
+        xcode_calls = [args for tool, args in records if tool == "xcodebuild"]
+        self.assertIn("-only-testing:CloveUITests/CloveFlowTests/testDuoGridPhotoPreviewDockMarkAndFocusView", xcode_calls[0])
+
 
 if __name__ == "__main__":
     unittest.main()

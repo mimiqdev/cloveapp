@@ -23,7 +23,7 @@ Config/Local.xcconfig     Local development team, gitignored, never committed
 Config/TestFlight.local.json  Local signing config for the release script, gitignored
 design/app-icon/          App Icon SVG and layered source assets
 scripts/                  Project generation, simulator test runner, fixture and release tooling
-scripts/ci/               Helpers for the GitHub Actions workflow (merge main, runner facts, mise)
+scripts/ci/               Helpers for the GitHub Actions workflow (merge main, runner facts, mise, UI test sharding)
 .github/workflows/        verify.yml, the CI gate
 project.yml               XcodeGen definition; Clove.xcodeproj is generated, not committed
 mise.toml / mise.lock     Pinned tools and project tasks
@@ -78,9 +78,9 @@ XcodeGen. Every task is listed here.
 - `.github/workflows/verify.yml` runs a quick check on every pull request
   against `main`: the script tests, lint, the CloveCore and CloveImaging tests,
   and a build of Clove for testing, with no simulator. The full suite adds
-  `scripts/smoke.sh all`; it runs nightly on `main` (19:00 UTC) and by hand
-  (`workflow_dispatch`, with an optional pull request number). It checks out
-  the pull request's head, merges the latest
+  `scripts/smoke.sh smoke` and 4 parallel `ui-flows` shards; it runs nightly on
+  `main` (19:00 UTC) and by hand (`workflow_dispatch`, with an optional pull
+  request number). It checks out the pull request's head, merges the latest
   `main` into it with `scripts/ci/merge-main.sh`, and prints the head, main and
   merge SHAs. It never tests `refs/pull/N/merge`.
 - Clove Lab is not in CI. Its tests and build run locally only, with
@@ -88,9 +88,14 @@ XcodeGen. Every task is listed here.
   links no product package and changes rarely.
 - Jobs: the Python script tests on `ubuntu-latest`; lint and the package tests
   on one standard `xcode-27` runner; the Clove test build and (full only)
-  `scripts/smoke.sh all` on another. A new simulator's first boot takes
-  about 7 minutes there, so all the app tests share one simulator. Both macOS
-  jobs select Xcode 27.2
+  `scripts/smoke.sh smoke` (`CloveTests` and `CloveSmokeTests`) on another;
+  and on full runs only, 4 parallel `xcode-27` `ui-flows` shards that each
+  build for testing and run their deterministic round-robin shard of
+  `CloveUITests` (excluding `CloveSmokeTests`, selected by
+  `scripts/ci/ui-test-shard.py`) via `scripts/smoke.sh flows`. A new
+  simulator's first boot takes about 7 minutes there, so sharding across
+  parallel runners keeps full runs under the job timeout. All macOS jobs
+  select Xcode 27.2
   and start with `scripts/ci/runner-facts.sh`, which fails if Xcode 27.2 or an
   iOS 27 simulator runtime is missing.
 - The fixture downloads are cached on the hash of `fixtures/manifest.json`.
@@ -103,13 +108,14 @@ XcodeGen. Every task is listed here.
   ([#146](https://github.com/mimiqdev/cloveapp/issues/146)). Tests that call system
   image frameworks directly also use Dispatch executors. Local package tasks use
   parallel execution by default.
-- **`verify`** is the last job, which passes only when every other job
-  passed. No merge waits for the full suite or any simulator test
+- **`verify`** is the last job, which passes when every required job passed
+  (`ui-flows` is skipped on pull requests and required on full runs). No merge
+  waits for the full suite or any simulator test
   (`docs/AGENT-WORKFLOW.md`, "Merge"). A failed nightly run becomes an issue
   and is fixed next.
 - No secrets, no signing, read-only `contents` permission, `pull_request` only.
-  On failure the logs and `.xcresult` bundles are uploaded for 7 days; they hold
-  only build and test output.
+  On failure or cancellation the logs and `.xcresult` bundles are uploaded for
+  7 days; they hold only build and test output.
 - To run the full suite on a pull request merged with today's `main`, run the
   workflow by hand with its number: `gh workflow run verify.yml -f pr=<number>`.
   A manual run uses `main`'s workflow file. To test a pull request's own

@@ -4,7 +4,7 @@
 # Usage: scripts/smoke.sh [smoke|flows|all] [xcodebuild arguments]
 #   smoke (default)  the app unit tests (CloveTests) and the one smoke UI test (CloveSmokeTests)
 #   flows            the long UI flow tests (CloveFlowTests)
-#   all              all of the above on one simulator, for verify and CI: a new
+#   all              all of the above on one simulator, for local verify: a new
 #                    simulator's first boot costs minutes, so it is paid once
 #
 # It runs `xcodebuild test-without-building` against the build that
@@ -39,28 +39,44 @@ if ! compgen -G ".build/DerivedData.noindex/Build/Products/Clove_*.xctestrun" >/
     exit 1
 fi
 
-duo_test=""
+duo_only=0
+non_duo_only=0
 for argument in "$@"; do
     case "$argument" in
-        # A Duo simulator boots in the Closed (cover) pose headlessly, so the
-        # cover flow needs no Device Hub interaction and runs with no GUI session.
-        -only-testing:CloveUITests/CloveFlowTests/testDuoCoverToolbarMarkAndPickers)
-            duo_test="testDuoCoverToolbarMarkAndPickers" ;;
-        -only-testing:CloveUITests/CloveFlowTests/testDuoCoverFilmstripScrollsToTheCurrentPhotoAndFillsItsViewport)
-            duo_test="testDuoCoverFilmstripScrollsToTheCurrentPhotoAndFillsItsViewport" ;;
-        -only-testing:CloveUITests/CloveFlowTests/testDuoCoverFocusRegionsCentreNativeZoom)
-            duo_test="testDuoCoverFocusRegionsCentreNativeZoom" ;;
-        # The Open pose exists only as a Device Hub control; there is no headless
-        # way to select it, so this runner refuses the expanded flow.
-        -only-testing:CloveUITests/CloveFlowTests/testDuoGridPhotoPreviewDockMarkAndFocusView)
-            echo "error: the Open pose has no headless runner; select Open in Device Hub on an unlocked GUI session and see docs/duo-simulator.md" >&2
-            exit 1 ;;
         -only-testing:CloveUITests/CloveFlowTests/testDuo*)
-            echo "error: this Duo target needs an explicit mapping in scripts/smoke.sh" >&2
-            exit 1 ;;
-        *) continue ;;
+            duo_only=$((duo_only + 1)) ;;
+        -only-testing:*)
+            non_duo_only=$((non_duo_only + 1)) ;;
     esac
 done
+
+duo_test=""
+# Duo-specific device selection and skip-is-failure checks apply only to a
+# single targeted Duo run. Multi-test flow slices and CI shards keep the default
+# phone simulator so Duo tests skip cleanly, matching `smoke.sh flows` and `all`.
+if [ "$duo_only" -eq 1 ] && [ "$non_duo_only" -eq 0 ]; then
+    for argument in "$@"; do
+        case "$argument" in
+            # A Duo simulator boots in the Closed (cover) pose headlessly, so the
+            # cover flow needs no Device Hub interaction and runs with no GUI session.
+            -only-testing:CloveUITests/CloveFlowTests/testDuoCoverToolbarMarkAndPickers)
+                duo_test="testDuoCoverToolbarMarkAndPickers" ;;
+            -only-testing:CloveUITests/CloveFlowTests/testDuoCoverFilmstripScrollsToTheCurrentPhotoAndFillsItsViewport)
+                duo_test="testDuoCoverFilmstripScrollsToTheCurrentPhotoAndFillsItsViewport" ;;
+            -only-testing:CloveUITests/CloveFlowTests/testDuoCoverFocusRegionsCentreNativeZoom)
+                duo_test="testDuoCoverFocusRegionsCentreNativeZoom" ;;
+            # The Open pose exists only as a Device Hub control; there is no headless
+            # way to select it, so this runner refuses the expanded flow.
+            -only-testing:CloveUITests/CloveFlowTests/testDuoGridPhotoPreviewDockMarkAndFocusView)
+                echo "error: the Open pose has no headless runner; select Open in Device Hub on an unlocked GUI session and see docs/duo-simulator.md" >&2
+                exit 1 ;;
+            -only-testing:CloveUITests/CloveFlowTests/testDuo*)
+                echo "error: this Duo target needs an explicit mapping in scripts/smoke.sh" >&2
+                exit 1 ;;
+            *) continue ;;
+        esac
+    done
+fi
 
 branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "nogit")
 tag="${CLOVE_SIM_TAG:-$(printf '%s-%s' "$branch" "$$" | sed 's/[^A-Za-z0-9._-]/-/g')}"

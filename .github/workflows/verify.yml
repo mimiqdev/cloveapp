@@ -1,9 +1,9 @@
 name: Verify
 
 # Pull requests get a quick check: lint, the CloveCore and CloveImaging tests, and a
-# build of Clove for testing. The full suite (the app unit, smoke and flow tests on a
-# simulator) runs nightly on main and on every manual run. Clove Lab is tested and
-# built locally only, when lab code changes.
+# build of Clove for testing. The full suite (the app unit and smoke tests plus 4
+# parallel shards of the UI flow tests on simulators) runs nightly on main and on
+# every manual run. Clove Lab is tested and built locally only, when lab code changes.
 on:
   pull_request:
     branches: [main]
@@ -42,6 +42,9 @@ jobs:
     name: Python script tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      head_sha: ${{ steps.merge.outputs.head_sha }}
+      main_sha: ${{ steps.merge.outputs.main_sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,7 +52,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Merge main
-        run: scripts/ci/merge-main.sh
+        id: merge
+        run: |
+          echo "head_sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+          scripts/ci/merge-main.sh
+          echo "main_sha=$(git rev-parse origin/main)" >>"$GITHUB_OUTPUT"
       # Logic-only script tests do not need Xcode or a simulator.
       - name: Fixture tooling tests
         run: /usr/bin/python3 scripts/test_fixtures.py
@@ -59,6 +66,8 @@ jobs:
         run: /usr/bin/python3 scripts/test_smoke.py
       - name: Duo helper script tests
         run: /usr/bin/python3 scripts/test_duo_pose.py
+      - name: UI test shard script tests
+        run: /usr/bin/python3 scripts/test_ui_test_shard.py
 
   packages:
     name: Lint and package tests
@@ -98,7 +107,7 @@ jobs:
         timeout-minutes: 15
         run: mise run test-imaging 2>&1 | tee .build/ci-logs/test-imaging.log
       - name: Upload logs
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: packages-logs-${{ github.run_id }}-${{ github.run_attempt }}
@@ -131,13 +140,13 @@ jobs:
           mise run generate 2>&1 | tee .build/ci-logs/generate.log
       - name: mise run build-tests
         run: mise run build-tests 2>&1 | tee .build/ci-logs/build-tests.log
-      # The unit, smoke and flow tests on one simulator, test-without-building on the
-      # build above: a new simulator's first boot here takes about 7 minutes.
-      - name: App unit, smoke and UI flow tests
+      # App unit and smoke tests on one simulator, test-without-building on the build
+      # above: a new simulator's first boot here takes about 7 minutes.
+      - name: App unit and smoke tests
         if: env.FULL == 'true'
-        run: scripts/smoke.sh all 2>&1 | tee .build/ci-logs/app-tests.log
+        run: scripts/smoke.sh smoke 2>&1 | tee .build/ci-logs/app-tests.log
       - name: Upload logs and test results
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: app-logs-${{ github.run_id }}-${{ github.run_attempt }}
@@ -147,9 +156,68 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  ui-flows:
+    name: UI flow tests (${{ matrix.shard }}/4)
+    needs: [scripts]
+    if: github.event_name != 'pull_request'
+    runs-on: xcode-27
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CLOVE_SIM_TAG: ci-${{ github.run_id }}-shard-${{ matrix.shard }}
+      MAIN_SHA: ${{ needs.scripts.outputs.main_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.scripts.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge main
+        run: scripts/ci/merge-main.sh
+      - name: Runner facts
+        run: scripts/ci/runner-facts.sh
+      - name: Install mise and XcodeGen
+        run: scripts/ci/install-mise.sh
+      - name: mise run generate
+        run: |
+          mkdir -p .build/ci-logs
+          mise run generate 2>&1 | tee .build/ci-logs/generate.log
+      - name: mise run build-tests
+        run: mise run build-tests 2>&1 | tee .build/ci-logs/build-tests.log
+      - name: UI flow tests shard
+        run: |
+          shard_output=$(/usr/bin/python3 scripts/ci/ui-test-shard.py --shard "${{ matrix.shard }}" --total 4)
+          shard_args=()
+          while IFS= read -r arg; do
+            if [ -n "$arg" ]; then
+              shard_args+=("$arg")
+            fi
+          done <<<"$shard_output"
+          if [ "${#shard_args[@]}" -eq 0 ]; then
+            echo "error: shard ${{ matrix.shard }}/4 resolved zero test selectors" >&2
+            exit 1
+          fi
+          printf 'Shard %s/4 targets (%s):\n' "${{ matrix.shard }}" "${#shard_args[@]}"
+          printf '  %s\n' "${shard_args[@]}"
+          scripts/smoke.sh flows "${shard_args[@]}" 2>&1 | tee ".build/ci-logs/ui-flows-shard-${{ matrix.shard }}.log"
+      - name: Upload logs and test results
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-flows-shard-${{ matrix.shard }}-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .build/ci-logs/
+            .build/DerivedData.noindex/Logs/Test/*.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
+
   verify:
     name: verify
-    needs: [scripts, packages, app]
+    needs: [scripts, packages, app, ui-flows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -157,12 +225,21 @@ jobs:
       - name: Require every job to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
+          FULL: ${{ env.FULL }}
         run: |
           echo "$RESULTS" | python3 -c '
-          import json, sys
+          import json, os, sys
           needs = json.load(sys.stdin)
+          full = os.environ["FULL"] == "true"
+          bad = []
           for name, job in needs.items():
-              print(name + ": " + job["result"])
-          failed = [name for name, job in needs.items() if job["result"] != "success"]
-          sys.exit("Not passed: " + ", ".join(failed) if failed else 0)
+              result = job["result"]
+              print(name + ": " + result)
+              if name == "ui-flows" and not full:
+                  ok = result in ("success", "skipped")
+              else:
+                  ok = result == "success"
+              if not ok:
+                  bad.append(f"{name} ({result})")
+          sys.exit("Not passed: " + ", ".join(bad) if bad else 0)
           '

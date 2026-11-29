@@ -111,6 +111,7 @@ mise run generate
 mise run lint
 /usr/bin/python3 scripts/test_smoke.py
 /usr/bin/python3 scripts/test_duo_pose.py
+/usr/bin/python3 scripts/test_ui_test_shard.py
 mise run test-core
 mise run test-imaging
 mise run build-tests
@@ -127,6 +128,7 @@ mise run test-fixtures
 mise run test-release
 /usr/bin/python3 scripts/test_smoke.py
 /usr/bin/python3 scripts/test_duo_pose.py
+/usr/bin/python3 scripts/test_ui_test_shard.py
 mise run test-core
 mise run test-imaging
 mise run test-lab
