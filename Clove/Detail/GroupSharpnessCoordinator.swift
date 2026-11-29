@@ -15,7 +15,19 @@ final class GroupSharpnessCoordinator {
         let analysis: RegionSharpnessAnalysis
     }
 
-    private(set) var advisories: [PhotoIdentity: GroupSharpnessAdvisory] = [:]
+    private struct PublishedComparison: Equatable {
+        var groupID: GroupID?
+        var members: [PhotoIdentity] = []
+        var advisories: [PhotoIdentity: GroupSharpnessAdvisory] = [:]
+
+        static let empty = PublishedComparison()
+    }
+
+    private var published = PublishedComparison.empty
+
+    var advisories: [PhotoIdentity: GroupSharpnessAdvisory] {
+        published.advisories
+    }
 
     @ObservationIgnored private weak var activeSource: (any DetailRegionSharpnessSource)?
     @ObservationIgnored private var activeSourceID: ObjectIdentifier?
@@ -44,13 +56,14 @@ final class GroupSharpnessCoordinator {
     func advisories(for expandedGroup: ActiveBrowsingGroup?) -> [PhotoIdentity:
         GroupSharpnessAdvisory]
     {
+        let snapshot = published
         guard let expandedGroup,
-            expandedGroup.id == activeGroupID,
-            Self.deduplicated(expandedGroup.visibleMembers.map(\.id)) == activeMembers
+            expandedGroup.id == snapshot.groupID,
+            Self.deduplicated(expandedGroup.visibleMembers.map(\.id)) == snapshot.members
         else {
             return [:]
         }
-        return advisories
+        return snapshot.advisories
     }
 
     func reset(demoteOn source: (any DetailRegionSharpnessSource)? = nil) {
@@ -72,7 +85,7 @@ final class GroupSharpnessCoordinator {
         transientRetryCount = 0
         isPreparing = false
         bufferedEvents.removeAll()
-        advisories = [:]
+        clearPublishedComparison()
 
         if let source {
             Task { @MainActor in
@@ -124,7 +137,7 @@ final class GroupSharpnessCoordinator {
             storedAnalysesByPhotoID = [:]
             keyToPhotoID = [:]
             urlsByPhotoID = [:]
-            advisories = [:]
+            clearPublishedComparison()
         } else if membersChanged {
             let memberSet = Set(uniqueMembers)
             storedAnalysesByPhotoID = storedAnalysesByPhotoID.filter {
@@ -135,6 +148,7 @@ final class GroupSharpnessCoordinator {
             retryTask?.cancel()
             retryTask = nil
             transientRetryCount = 0
+            clearPublishedComparison()
         } else if currentChanged {
             retryTask?.cancel()
             retryTask = nil
@@ -147,9 +161,6 @@ final class GroupSharpnessCoordinator {
         activeGroupID = groupID
         activeMembers = uniqueMembers
         activeCurrent = current
-        if membersChanged {
-            evaluateComparison()
-        }
         isPreparing = true
         bufferedEvents.removeAll()
 
@@ -259,7 +270,7 @@ final class GroupSharpnessCoordinator {
 
     private func evaluateComparison() {
         guard activeGroupID != nil, activeMembers.count >= 2 else {
-            advisories = [:]
+            clearPublishedComparison()
             return
         }
         let comparison = GroupSharpnessComparison.evaluate(
@@ -267,12 +278,34 @@ final class GroupSharpnessCoordinator {
             analyses: storedAnalysesByPhotoID.mapValues(\.analysis)
         )
         guard comparison.isComplete else {
-            advisories = [:]
+            clearPublishedComparison()
             return
         }
         retryTask?.cancel()
         retryTask = nil
-        advisories = comparison.advisories
+        publishAdvisories(comparison.advisories)
+    }
+
+    private func clearPublishedComparison() {
+        if published != .empty {
+            published = .empty
+        }
+    }
+
+    private func publishAdvisories(_ nextAdvisories: [PhotoIdentity: GroupSharpnessAdvisory]) {
+        let next =
+            if let groupID = activeGroupID, activeMembers.count >= 2, !nextAdvisories.isEmpty {
+                PublishedComparison(
+                    groupID: groupID,
+                    members: activeMembers,
+                    advisories: nextAdvisories
+                )
+            } else {
+                PublishedComparison.empty
+            }
+        if published != next {
+            published = next
+        }
     }
 
     private func scheduleTransientRetryIfNeeded() {
@@ -386,7 +419,7 @@ final class GroupSharpnessCoordinator {
         transientRetryCount = 0
         isPreparing = false
         bufferedEvents.removeAll()
-        advisories = [:]
+        clearPublishedComparison()
     }
 
     private static func deduplicated(_ memberIDs: [PhotoIdentity]) -> [PhotoIdentity] {

@@ -2,6 +2,7 @@ import CloveCore
 import CoreGraphics
 import Foundation
 import ImageIO
+import Observation
 import SwiftUI
 import Testing
 import UIKit
@@ -644,7 +645,8 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         let groupABC = makeGroup([pA, pB, pC])
         #expect(coordinator.advisories(for: groupABC) == [pA: .best, pB: .neutral, pC: .soft])
 
-        // Hold next preparation while shrinking [A, B, C] -> [B, C]: pB recomputes .neutral -> .best.
+        // Hold next preparation while shrinking [A, B, C] -> [B, C]: published comparison clears
+        // immediately until preparation verifies current revision keys, then recomputes [B: .best, C: .soft].
         stubSource.holdNextPreparation = true
         let shrinkTask = Task {
             await coordinator.sync(
@@ -657,9 +659,10 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         }
         try await eventually { stubSource.isWaitingInPreparation }
         let groupBC = makeGroup([pB, pC])
-        #expect(coordinator.advisories(for: groupBC) == [pB: .best, pC: .soft])
+        #expect(coordinator.advisories(for: groupBC).isEmpty)
         stubSource.releaseHeldPreparation()
         await shrinkTask.value
+        #expect(coordinator.advisories(for: groupBC) == [pB: .best, pC: .soft])
 
         // Hold next preparation while adding uncached member D ([B, C] -> [B, C, D]): advisories clear.
         stubSource.holdNextPreparation = true
@@ -679,55 +682,80 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         await expandTask.value
         #expect(coordinator.advisories(for: groupBCD) == [pB: .best, pC: .soft, pD: .soft])
 
-        // Part B: Real scheduler pipeline — when a member's file revision changes and the refreshed
-        // key has no cached score yet, stale analysis for the previous key is dropped immediately.
+        // Part B: Same-ID shrink combined with a retained file's revision changing WITHOUT
+        // pre-invalidating through the scheduler: published comparison clears immediately and never
+        // recomputes from stale cached analyses before preparation verifies revision keys.
         let fixture = try SharpnessGroupFixture()
         defer { fixture.remove() }
         let sharp = try fixture.photo("sharp.jpg", kind: .highContrastStripes)
+        let mid = try fixture.photo("mid.jpg", kind: .mildContrast)
         let soft = try fixture.photo("soft.jpg", kind: .uniformGray)
-        let env = fixture.makeEnvironment(photos: [sharp, soft])
+        let env = fixture.makeEnvironment(photos: [sharp, mid, soft])
         defer { Task { await env.finish() } }
 
         let realCoordinator = GroupSharpnessCoordinator()
+        let fullGroup = ActiveBrowsingGroup(
+            group: BrowsingGroup(id: groupID, members: [sharp.id, mid.id, soft.id]),
+            visibleMembers: [sharp, mid, soft].map {
+                GridPhoto(id: $0.id, fileName: $0.primary.url.lastPathComponent, time: .unavailable)
+            },
+            representative: GridPhoto(
+                id: sharp.id, fileName: sharp.primary.url.lastPathComponent, time: .unavailable)
+        )
+        let shrunkGroup = ActiveBrowsingGroup(
+            group: BrowsingGroup(id: groupID, members: [sharp.id, mid.id]),
+            visibleMembers: [sharp, mid].map {
+                GridPhoto(id: $0.id, fileName: $0.primary.url.lastPathComponent, time: .unavailable)
+            },
+            representative: GridPhoto(
+                id: sharp.id, fileName: sharp.primary.url.lastPathComponent, time: .unavailable)
+        )
+
+        // Verify Observation tracking fires even when advisories(for:) is first read before sync.
+        let initialTracking = ObservationSignalBox()
+        withObservationTracking {
+            _ = realCoordinator.advisories(for: fullGroup)
+        } onChange: {
+            initialTracking.signal()
+        }
+
         await realCoordinator.sync(
             source: env.source,
             generation: 1,
             groupID: groupID,
-            memberIDs: [sharp.id, soft.id],
+            memberIDs: [sharp.id, mid.id, soft.id],
             current: sharp.id
         )
         try await eventually {
-            realCoordinator.advisories[sharp.id] == .best
-                && realCoordinator.advisories[soft.id] == .soft
+            realCoordinator.advisories(for: fullGroup)[sharp.id] == .best
+                && realCoordinator.advisories(for: fullGroup)[mid.id] == .soft
+                && realCoordinator.advisories(for: fullGroup)[soft.id] == .soft
         }
+        #expect(initialTracking.didFire)
 
-        // Pause scheduler so the refreshed revision cannot finish yet, replace both files on disk,
-        // and re-sync same GroupID + members: stale prior advisories clear instead of surviving.
+        // Pause scheduler, replace sharp.jpg on disk WITHOUT calling scheduler.invalidate,
+        // and shrink [sharp, mid, soft] -> [sharp, mid] under the same GroupID.
         await env.scheduler.pause()
         try Self.writePatternJPEG(
             to: sharp.primary.url, kind: .uniformGray, timestamp: "2026:11:02 12:00:00")
-        try Self.writePatternJPEG(
-            to: soft.primary.url, kind: .highContrastStripes, timestamp: "2026:11:02 12:00:01")
         try FileManager.default.setAttributes(
             [.modificationDate: Date().addingTimeInterval(5)],
             ofItemAtPath: sharp.primary.url.path)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date().addingTimeInterval(6)],
-            ofItemAtPath: soft.primary.url.path)
 
         await realCoordinator.sync(
             source: env.source,
             generation: 1,
             groupID: groupID,
-            memberIDs: [sharp.id, soft.id],
-            current: soft.id
+            memberIDs: [sharp.id, mid.id],
+            current: mid.id
         )
         #expect(realCoordinator.advisories.isEmpty)
+        #expect(realCoordinator.advisories(for: shrunkGroup).isEmpty)
 
         await env.scheduler.resume()
         try await eventually {
-            realCoordinator.advisories[soft.id] == .best
-                && realCoordinator.advisories[sharp.id] == .soft
+            realCoordinator.advisories(for: shrunkGroup)[mid.id] == .best
+                && realCoordinator.advisories(for: shrunkGroup)[sharp.id] == .soft
         }
     }
 
@@ -1281,6 +1309,23 @@ private final class ToggleableFrameThumbnails: GridThumbnailSource {
         -> GridThumbnailOutcome
     {
         image.map { .image($0) } ?? .unavailable
+    }
+}
+
+private final class ObservationSignalBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+
+    var didFire: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return fired
+    }
+
+    func signal() {
+        lock.lock()
+        fired = true
+        lock.unlock()
     }
 }
 
