@@ -4175,6 +4175,73 @@ final class CloveFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testGroupFocusFilmstripSharpnessAdvisories() {
+        let app = launchSample(["CLOVE_TEST_LIBRARY_GROUP_STATE": "unmarked"])
+        defer { app.terminate() }
+        openLibrary(app)
+
+        // Open a photo outside burst-2696 first so we observe Timeline state clearly.
+        element(app, "clove.grid.photo.mmq02695").tap()
+        let fileName = element(app, "clove.detail.fileName")
+        XCTAssertTrue(waitForLabel("MMQ02695.ARW", fileName))
+
+        // Timeline stack never exposes relative group sharpness advisories.
+        let stack = element(app, "clove.detail.filmstrip.group.burst-2696")
+        XCTAssertTrue(wait(NSPredicate(format: "isHittable == true"), stack))
+        XCTAssertEqual(stack.value as? String, "Unmarked")
+
+        // Tap twice on the burst-2696 stack to open Representative Photo then enter Group Focus.
+        stack.tap()
+        XCTAssertTrue(waitForLabel("MMQ02696.ARW", fileName))
+        XCTAssertEqual(stack.value as? String, "Unmarked")
+
+        stack.tap()
+        let expandedStrip = element(app, "clove.detail.filmstrip.expandedGroup")
+        XCTAssertTrue(expandedStrip.waitForExistence(timeout: 5))
+
+        let bestTile = element(app, "clove.detail.filmstrip.mmq02696")
+        let neutralTile = element(app, "clove.detail.filmstrip.mmq02697")
+        let softTile = element(app, "clove.detail.filmstrip.mmq02698")
+        XCTAssertTrue(bestTile.waitForExistence(timeout: 5))
+        XCTAssertTrue(neutralTile.waitForExistence(timeout: 5))
+        XCTAssertTrue(softTile.waitForExistence(timeout: 5))
+
+        XCTAssertTrue(
+            wait(NSPredicate(format: "value == %@", "Unmarked · Sharper in group"), bestTile),
+            "Unexpected best tile value: \(String(describing: bestTile.value))")
+        XCTAssertEqual(neutralTile.value as? String, "Unmarked")
+        XCTAssertTrue(
+            wait(NSPredicate(format: "value == %@", "Unmarked · Softer in group"), softTile),
+            "Unexpected soft tile value: \(String(describing: softTile.value))")
+
+        // Rejecting the softer member hides its advisory badge/copy; toggling Reject off restores it.
+        softTile.tap()
+        XCTAssertTrue(waitForLabel("MMQ02698.ARW", fileName))
+        let rejectButton = element(app, "clove.detail.capsule.reject")
+        XCTAssertTrue(rejectButton.waitForExistence(timeout: 5))
+        rejectButton.tap()
+        XCTAssertTrue(
+            wait(NSPredicate(format: "value == %@", "Rejected"), softTile),
+            "Rejected tile must hide sharpness advisory: \(String(describing: softTile.value))")
+        XCTAssertEqual(bestTile.value as? String, "Unmarked · Sharper in group")
+
+        softTile.tap()
+        XCTAssertTrue(waitForLabel("MMQ02698.ARW", fileName))
+        XCTAssertTrue(rejectButton.waitForExistence(timeout: 5))
+        rejectButton.tap()
+        XCTAssertTrue(
+            wait(NSPredicate(format: "value == %@", "Unmarked · Softer in group"), softTile),
+            "Clearing Reject did not restore softer tile advisory: \(String(describing: softTile.value))"
+        )
+
+        // Folding back to Timeline removes advisories from the stack tile again.
+        element(app, "clove.detail.filmstrip.group.fold").tap()
+        XCTAssertTrue(wait(NSPredicate(format: "exists == false"), expandedStrip))
+        XCTAssertTrue(stack.waitForExistence(timeout: 5))
+        XCTAssertEqual(stack.value as? String, "Unmarked")
+    }
+
+    @MainActor
     func launchSample(_ environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = ["CLOVE_TEST_LIBRARY": "1"].merging(environment) { _, new in new }

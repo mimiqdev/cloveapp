@@ -4,6 +4,20 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
+struct DetailGroupSharpnessPreparation: Sendable {
+    let analyses: [PhotoIdentity: RegionSharpnessAnalysis]
+    let keyToPhotoID: [SharpnessResultKey: PhotoIdentity]
+    let urlsByPhotoID: [PhotoIdentity: Set<URL>]
+    let expectsSchedulerUpdates: Bool
+
+    static let empty = DetailGroupSharpnessPreparation(
+        analyses: [:],
+        keyToPhotoID: [:],
+        urlsByPhotoID: [:],
+        expectsSchedulerUpdates: false
+    )
+}
+
 /// The folder-bound analysis surface detail uses. Production joins the folder's scheduler;
 /// the generated library supplies deterministic regions without files or a decode.
 @MainActor
@@ -15,10 +29,28 @@ protocol DetailRegionSharpnessSource: AnyObject {
         onAutofocus: @escaping @Sendable (RegionSharpnessPathResult) -> Void
     ) async -> RegionSharpnessAnalysis?
 
+    func groupSharpnessEvents() async -> AsyncStream<SharpnessSchedulerEvent>
+
+    func prepareGroupSharpness(
+        members: [PhotoIdentity],
+        current: PhotoIdentity?
+    ) async -> DetailGroupSharpnessPreparation
+
     func closeRegionAnalysis() async
 }
 
 extension DetailRegionSharpnessSource {
+    func groupSharpnessEvents() async -> AsyncStream<SharpnessSchedulerEvent> {
+        AsyncStream { $0.finish() }
+    }
+
+    func prepareGroupSharpness(
+        members: [PhotoIdentity],
+        current: PhotoIdentity?
+    ) async -> DetailGroupSharpnessPreparation {
+        .empty
+    }
+
     func closeRegionAnalysis() async {}
 }
 

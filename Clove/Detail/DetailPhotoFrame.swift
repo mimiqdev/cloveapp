@@ -1,4 +1,5 @@
 import CloveCore
+import CloveImaging
 import SwiftUI
 
 /// One photo's frame in a filmstrip: its thumbnail, its marks, and its accessibility selection
@@ -21,11 +22,30 @@ struct DetailPhotoFrame: View {
     var height: CGFloat?
     var showsMarks = true
     var appliesRejectedDimming = true
+    var groupSharpnessAdvisory: GroupSharpnessAdvisory? = nil
+    var groupSharpnessBadgeSize: GroupSharpnessBadge.Size = .standard
+
     @Environment(\.appLanguage) private var language
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.cloveReduceMotionOverride) private var reduceMotionOverride
 
     @State private var thumbnail: CGImage?
+    @State private var settledPhotoID: PhotoIdentity?
+
+    private var effectiveReduceMotion: Bool {
+        reduceMotionOverride ?? reduceMotion
+    }
+
+    private var visibleGroupSharpnessAdvisory: GroupSharpnessAdvisory? {
+        Self.visibleAdvisory(for: groupSharpnessAdvisory, isRejected: photo.marks.isRejected)
+    }
 
     var body: some View {
+        let badgeAnimation =
+            CloveMotion.shouldAnimateMarkChange(
+                settledPhotoID: settledPhotoID, currentPhotoID: photo.id)
+            ? CloveMotion.micro(reduceMotion: effectiveReduceMotion) : nil
+
         pixels
             .frame(width: side, height: height ?? side)
             .clipped()
@@ -33,8 +53,15 @@ struct DetailPhotoFrame: View {
             // decision reads at a glance without white haze on Light themes.
             .rejectedThumbnailDimming(appliesRejectedDimming && photo.marks.isRejected)
             .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .topLeading) {
+                groupSharpnessOverlay
+                    .animation(badgeAnimation, value: visibleGroupSharpnessAdvisory)
+            }
             .overlay(alignment: .bottomLeading) {
                 if showsMarks { marks }
+            }
+            .onChange(of: photo.id, initial: true) { _, newID in
+                settledPhotoID = newID
             }
             .task(id: photo.id) {
                 guard thumbnail == nil else { return }
@@ -45,8 +72,75 @@ struct DetailPhotoFrame: View {
                 }
             }
             .accessibilityLabel(photo.fileName)
-            .accessibilityValue(MarkSummary.text(for: photo.marks, language: language))
+            .accessibilityValue(
+                Self.accessibilityValue(
+                    for: photo.marks,
+                    advisory: groupSharpnessAdvisory,
+                    language: language
+                )
+            )
             .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
+    }
+
+    static func visibleAdvisory(
+        for advisory: GroupSharpnessAdvisory?,
+        isRejected: Bool
+    ) -> GroupSharpnessAdvisory? {
+        guard !isRejected, let advisory, GroupSharpnessBadge.showsBadge(for: advisory) else {
+            return nil
+        }
+        return advisory
+    }
+
+    static func advisoryText(
+        for advisory: GroupSharpnessAdvisory?,
+        isRejected: Bool,
+        language: ResolvedAppLanguage = .english
+    ) -> String? {
+        guard let visible = visibleAdvisory(for: advisory, isRejected: isRejected) else {
+            return nil
+        }
+        switch visible {
+        case .best:
+            return AppLocalization.string("Sharper in group", language: language)
+        case .soft:
+            return AppLocalization.string("Softer in group", language: language)
+        case .neutral:
+            return nil
+        }
+    }
+
+    static func accessibilityValue(
+        for marks: PhotoMarks,
+        advisory: GroupSharpnessAdvisory?,
+        language: ResolvedAppLanguage = .english
+    ) -> String {
+        let base = MarkSummary.text(for: marks, language: language)
+        guard
+            let advisoryText = Self.advisoryText(
+                for: advisory, isRejected: marks.isRejected, language: language)
+        else {
+            return base
+        }
+        return "\(base) · \(advisoryText)"
+    }
+
+    @ViewBuilder private var groupSharpnessOverlay: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(
+                    width: groupSharpnessBadgeSize.backingDimension,
+                    height: groupSharpnessBadgeSize.backingDimension
+                )
+            if let visibleGroupSharpnessAdvisory {
+                GroupSharpnessBadge(
+                    advisory: visibleGroupSharpnessAdvisory,
+                    size: groupSharpnessBadgeSize
+                )
+                .transition(.opacity)
+            }
+        }
+        .padding(groupSharpnessBadgeSize.inset)
     }
 
     /// The photo's grid thumbnail, or the empty frame while it loads or fails.
