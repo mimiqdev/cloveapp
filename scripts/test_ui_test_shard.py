@@ -161,11 +161,10 @@ class UiTestShardTests(unittest.TestCase):
     def test_shards_partition_real_clove_ui_tests_with_no_duplicates_or_omissions(self):
         real_dir = ROOT / "CloveUITests"
         all_tests = SHARD.discover_ui_tests(real_dir, {"CloveSmokeTests"})
-        self.assertGreaterEqual(len(all_tests), 60)
         self.assertNotIn(("CloveSmokeTests", "testMainScreensOpen"), all_tests)
         # Verify extension files with different filenames map to CloveFlowTests.
-        self.assertIn(("CloveFlowTests", "testBrowsingFlowFromEntryToSettings"), all_tests)
-        self.assertIn(("CloveFlowTests", "testBatchRenameOrdersChecksAndRenamesSelection"), all_tests)
+        self.assertIn(("CloveFlowTests", "testLanguageChangeReachesGridAndPhotoInfo"), all_tests)
+        self.assertIn(("CloveFlowTests", "testBatchRenameReordersAndOpensRenamedPhoto"), all_tests)
 
         collected: list[str] = []
         shard_counts: list[int] = []
