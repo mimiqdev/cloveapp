@@ -237,11 +237,7 @@ extension CloveFlowTests {
         openSettingsCategory("clove.settings.category.culling", in: app)
         let confirmToggle = scrollToSettingsControl("clove.settings.confirmBatchActions", in: app)
         XCTAssertTrue(confirmToggle.waitForExistence(timeout: 5))
-        if (confirmToggle.value as? String) != "1" {
-            confirmToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            _ = wait(NSPredicate(format: "value == %@", "1"), confirmToggle, timeout: 3)
-        }
-        XCTAssertEqual(confirmToggle.value as? String, "1")
+        setSettingsSwitch(confirmToggle, to: true, description: "confirm batch actions")
 
         openSettingsCategory("clove.settings.category.browsing", in: app)
         setSimilarGroups(in: app, on: false)

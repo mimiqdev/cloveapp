@@ -5,6 +5,7 @@ import UIKit
 
 @testable import Clove
 
+@Suite(.serialized)
 @MainActor
 struct SettingsAdaptiveTests {
     @Test func wideLayoutRequiresRegularSizeClassAndSufficientWidth() {
@@ -291,6 +292,72 @@ struct SettingsAdaptiveTests {
         scene.traitOverrides.userInterfaceStyle = .light
         try await Task.sleep(for: .milliseconds(50))
         #expect(reported.last == .light)
+    }
+
+    @Test func rootViewTracksSceneAppearanceChangesWithNordAndSystemMode() async throws {
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousSceneStyle: UIUserInterfaceStyle? =
+            scene.traitOverrides.contains(UITraitUserInterfaceStyle.self)
+            ? scene.traitOverrides.userInterfaceStyle
+            : nil
+        scene.traitOverrides.userInterfaceStyle = .light
+        defer {
+            if let previousSceneStyle {
+                scene.traitOverrides.userInterfaceStyle = previousSceneStyle
+            } else {
+                scene.traitOverrides.remove(UITraitUserInterfaceStyle.self)
+            }
+        }
+
+        let store = SettingsStore(
+            persistence: SettingsPersistence(storage: SampleSettingsStorage()),
+            rememberedAdvanceStorage: SampleSettingsStorage(),
+            physicalMemory: 8 * 1024 * 1024 * 1024)
+        store.update {
+            $0.appearance = AppearanceChoice(mode: .system, family: .nord)
+        }
+
+        let expectedLightCanvas = try renderedRGBA(CloveTheme.nordLight.tokens.canvas.color)
+        let expectedDarkCanvas = try renderedRGBA(CloveTheme.nord.tokens.canvas.color)
+
+        let host = UIHostingController(
+            rootView: RootView(settings: store, library: TestLibrary()))
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func rendersNordCanvas(_ expected: TileRGBA, expectLight: Bool) -> Bool {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            let pixels = windowPixels(from: window)
+            let luminance = pixels.averageLuminance
+            let matchesLuminance = expectLight ? luminance > 0.5 : luminance < 0.5
+            let canvasPixel = pixels.pixel(x: 16, y: 120)
+            return matchesLuminance && rgbaClose(canvasPixel, expected, tolerance: 16)
+        }
+
+        try await waitForLayout("RootView did not render Nord Light under Light scene traits") {
+            rendersNordCanvas(expectedLightCanvas, expectLight: true)
+        }
+
+        scene.traitOverrides.userInterfaceStyle = .dark
+        try await waitForLayout("RootView did not transition to Nord Dark under Dark scene traits")
+        {
+            rendersNordCanvas(expectedDarkCanvas, expectLight: false)
+        }
+        #expect(store.settings.appearance == AppearanceChoice(mode: .system, family: .nord))
+
+        scene.traitOverrides.userInterfaceStyle = .light
+        try await waitForLayout("RootView did not return to Nord Light under Light scene traits") {
+            rendersNordCanvas(expectedLightCanvas, expectLight: true)
+        }
+        #expect(store.settings.appearance == AppearanceChoice(mode: .system, family: .nord))
     }
 
     @Test func wideSplitSeparatesSidebarAndDetailCardsFromDivider() async throws {
@@ -1220,6 +1287,19 @@ private struct TilePixelBuffer {
         let offset = (y * width + x) * 4
         return TileRGBA(
             r: bytes[offset], g: bytes[offset + 1], b: bytes[offset + 2], a: bytes[offset + 3])
+    }
+
+    var averageLuminance: Double {
+        let pixelCount = width * height
+        guard pixelCount > 0 else { return 0 }
+        var total = 0.0
+        for offset in stride(from: 0, to: pixelCount * 4, by: 4) {
+            let red = Double(bytes[offset]) / 255.0
+            let green = Double(bytes[offset + 1]) / 255.0
+            let blue = Double(bytes[offset + 2]) / 255.0
+            total += 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        }
+        return total / Double(pixelCount)
     }
 }
 

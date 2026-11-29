@@ -20,7 +20,7 @@ struct SystemAppearanceReader: UIViewRepresentable {
         // The report writes the owner's state, which SwiftUI forbids during a view update, so it
         // runs on the next main-actor turn. It catches a change the trait callback missed: with a
         // forced theme in effect the scene can switch style without the view's traits changing.
-        Task { @MainActor [weak view] in view?.report() }
+        view.scheduleReport()
     }
 
     /// An invisible view that watches the window scene's traits rather than its overridden tree.
@@ -47,7 +47,7 @@ struct SystemAppearanceReader: UIViewRepresentable {
             if viewRegistration == nil, window != nil {
                 viewRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
                     [weak self] (_: UIView, _: UITraitCollection) in
-                    self?.report()
+                    self?.scheduleReport()
                 }
             }
             let currentScene = window?.windowScene
@@ -61,11 +61,17 @@ struct SystemAppearanceReader: UIViewRepresentable {
                     sceneRegistration = currentScene.registerForTraitChanges(
                         [UITraitUserInterfaceStyle.self]
                     ) { [weak self] (_: UIWindowScene, _: UITraitCollection) in
-                        self?.report()
+                        self?.scheduleReport()
                     }
                 }
             }
-            report()
+            scheduleReport()
+        }
+
+        /// Defers reporting off UIKit's trait and layout pass so `onChange` never mutates SwiftUI
+        /// state synchronously during a view update.
+        func scheduleReport() {
+            Task { @MainActor [weak self] in self?.report() }
         }
 
         /// Reads the window scene's style, never the hosting controller's or window's overridden one.

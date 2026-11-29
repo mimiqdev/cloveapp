@@ -109,33 +109,39 @@ extension CloveFlowTests {
             "clove.settings.appearance.mode.system", in: app, scrollsUp: false)
         XCTAssertTrue(systemRow.isSelected)
 
-        let lightSystemShot = XCUIScreen.main.screenshot().pngRepresentation
+        // Headless iOS 27.x simulators ignore runtime `XCUIDevice.shared.appearance = .dark`; live
+        // System-mode transitions are covered by `SettingsAdaptiveTests.rootViewTracksSceneAppearanceChangesWithNordAndSystemMode`.
+        let systemLightLuminance = try XCTUnwrap(
+            Self.averageLuminance(of: systemRow.screenshot().image))
+        XCTAssertGreaterThan(
+            systemLightLuminance, 0.5,
+            "System + Nord did not render light under Light device appearance")
+        XCTAssertTrue(systemRow.isSelected)
+        XCTAssertTrue(nord.isSelected)
 
-        XCUIDevice.shared.appearance = .dark
+        // Explicit Light and Dark modes render the chosen Nord palette and keep Nord selected.
+        setAppearanceMode(in: app, to: "Light")
         XCTAssertTrue(
             wait(
                 NSPredicate { _, _ in
-                    XCUIScreen.main.screenshot().pngRepresentation != lightSystemShot
+                    (Self.averageLuminance(of: systemRow.screenshot().image) ?? 0.0) > 0.5
                 },
-                systemRow),
-            "System + Nord did not update UI when device switched from Light to Dark")
-        XCTAssertTrue(systemRow.isSelected)
-        XCTAssertTrue(nord.isSelected, "System appearance change fell back away from Nord")
-
-        // Explicit Light ignores dark system appearance; explicit Dark stays dark even on light system.
-        setAppearanceMode(in: app, to: "Light")
-        XCTAssertTrue(nord.isSelected)
-        let forcedLightOnDarkSystem = XCUIScreen.main.screenshot().pngRepresentation
-        XCUIDevice.shared.appearance = .light
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                systemRow,
+                timeout: 5),
+            "Explicit Light + Nord did not render light")
         XCTAssertTrue(element(in: app, "clove.settings.appearance.mode.light").isSelected)
         XCTAssertTrue(nord.isSelected)
 
         setAppearanceMode(in: app, to: "Dark")
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(
+            wait(
+                NSPredicate { _, _ in
+                    (Self.averageLuminance(of: systemRow.screenshot().image) ?? 1.0) < 0.5
+                },
+                systemRow,
+                timeout: 5),
+            "Explicit Dark + Nord did not render dark")
         XCTAssertTrue(nord.isSelected)
-        let forcedDarkOnLightSystem = XCUIScreen.main.screenshot().pngRepresentation
-        XCTAssertNotEqual(forcedLightOnDarkSystem, forcedDarkOnLightSystem)
 
         // Navigate back to compact Settings home if needed and Reset to defaults.
         let backToSettings = app.navigationBars.buttons["Settings"]
@@ -187,6 +193,36 @@ extension CloveFlowTests {
         if defaultFamily.exists, !defaultFamily.isSelected {
             defaultFamily.tap()
         }
+    }
+
+    /// Computes average relative sRGB luminance (`0.0` black to `1.0` white) for an element snapshot.
+    @MainActor
+    private static func averageLuminance(of image: UIImage) -> Double? {
+        guard let cgImage = image.cgImage,
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return nil }
+        let sampleSide = 16
+        var pixels = [UInt8](repeating: 0, count: sampleSide * sampleSide * 4)
+        guard
+            let context = CGContext(
+                data: &pixels,
+                width: sampleSide,
+                height: sampleSide,
+                bitsPerComponent: 8,
+                bytesPerRow: sampleSide * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSide, height: sampleSide))
+        var total = 0.0
+        for offset in stride(from: 0, to: pixels.count, by: 4) {
+            let red = Double(pixels[offset]) / 255.0
+            let green = Double(pixels[offset + 1]) / 255.0
+            let blue = Double(pixels[offset + 2]) / 255.0
+            total += 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        }
+        return total / Double(sampleSide * sampleSide)
     }
 
     /// Selects one of the appearance mode rows (`Light`, `Dark`, or `System`).
@@ -550,16 +586,45 @@ extension CloveFlowTests {
             app.swipeUp()
         }
         XCTAssertTrue(toggle.exists, "Settings had no similar-groups switch")
-        // A SwiftUI row toggle only flips on its switch, which sits at the trailing edge; a tap
-        // in the middle of the row lands on the label.
+        setSettingsSwitch(toggle, to: on, description: "similar-groups")
+    }
+
+    @MainActor
+    func setSettingsSwitch(
+        _ toggle: XCUIElement,
+        to on: Bool,
+        description: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         let expected = on ? "1" : "0"
-        if switchValue(toggle) != expected {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            _ = wait(NSPredicate(format: "value == %@", expected), toggle, timeout: 3)
+        guard switchValue(toggle) != expected else { return }
+
+        // SwiftUI Form switches can expose an outer full-width Switch wrapping a trailing UISwitch
+        // child, and only tapping inside the pill flips the value. Try the inner switch center
+        // first (or element center for bare switch controls), then fallback trailing offsets.
+        let innerSwitch = toggle.switches.firstMatch
+        let offsets: [CGFloat] = [0.90, 0.87, 0.93]
+        for attempt in 0..<3 {
+            if attempt == 0, innerSwitch.exists, innerSwitch.isHittable {
+                innerSwitch.tap()
+            } else if attempt == 0, toggle.frame.width <= 80 {
+                toggle.tap()
+            } else {
+                let dx = offsets[attempt % offsets.count]
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)).tap()
+            }
+            if wait(NSPredicate(format: "value == %@", expected), toggle, timeout: 2)
+                || switchValue(toggle) == expected
+            {
+                return
+            }
         }
         XCTAssertEqual(
             switchValue(toggle), expected,
-            "The similar-groups switch did not turn \(on ? "on" : "off")")
+            "The \(description) switch did not turn \(on ? "on" : "off")",
+            file: file,
+            line: line)
     }
 
     @MainActor
@@ -641,14 +706,7 @@ extension CloveFlowTests {
     private func setMoveRejects(in app: XCUIApplication, on: Bool) {
         let toggle = scrollToSettingsControl("clove.settings.moveRejectsEnabled", in: app)
         XCTAssertTrue(toggle.exists, "Settings had no Move rejects switch")
-        let expected = on ? "1" : "0"
-        if switchValue(toggle) != expected {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            _ = wait(NSPredicate(format: "value == %@", expected), toggle, timeout: 3)
-        }
-        XCTAssertEqual(
-            switchValue(toggle), expected,
-            "The Move rejects switch did not turn \(on ? "on" : "off")")
+        setSettingsSwitch(toggle, to: on, description: "Move rejects")
     }
 
     @MainActor @objc
@@ -667,11 +725,7 @@ extension CloveFlowTests {
         for level in 1...4 {
             let toggle = app.switches["clove.settings.rating.\(level)"]
             XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-            if switchValue(toggle) == "1" {
-                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-                _ = wait(NSPredicate(format: "value == %@", "0"), toggle, timeout: 3)
-            }
-            XCTAssertEqual(switchValue(toggle), "0")
+            setSettingsSwitch(toggle, to: false, description: "rating \(level)")
         }
         let lastRating = app.switches["clove.settings.rating.5"]
         XCTAssertEqual(switchValue(lastRating), "1")
