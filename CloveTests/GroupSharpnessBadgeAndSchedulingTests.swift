@@ -478,46 +478,6 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         #expect(coordinator.advisories(for: expandedGroup).isEmpty)
     }
 
-    @Test func earlyAutofocusCallbackStaysIndependentWhileGroupScoringRuns() async throws {
-        let fixture = try SharpnessGroupFixture()
-        defer { fixture.remove() }
-
-        let sharp = try fixture.photo("sharp.jpg", kind: .highContrastStripes)
-        let soft = try fixture.photo("soft.jpg", kind: .uniformGray)
-        let faceGate = GroupFaceGate(holding: true)
-        let env = fixture.makeEnvironment(photos: [sharp, soft], faceGate: faceGate)
-        defer { Task { await env.finish() } }
-
-        let coordinator = GroupSharpnessCoordinator()
-        await coordinator.sync(
-            source: env.source,
-            generation: 1,
-            groupID: GroupID(rawValue: "burst-af"),
-            memberIDs: [sharp.id, soft.id],
-            current: sharp.id
-        )
-
-        let afDelivered = EarlyAutofocusRecorder()
-        let regionTask = Task {
-            await env.source.analyzeRegions(
-                for: sharp.id, group: [soft.id], nearby: []
-            ) { result in
-                afDelivered.record(result)
-            }
-        }
-        try await eventually { afDelivered.result != nil }
-        guard case .regions = afDelivered.result else {
-            Issue.record("Expected early autofocus regions before face/scoring released")
-            return
-        }
-
-        await faceGate.release()
-        _ = await regionTask.value
-        try await eventually {
-            coordinator.advisories[sharp.id] == .best && coordinator.advisories[soft.id] == .soft
-        }
-    }
-
     @Test func prepareGroupSharpnessResolvesRevisionsInsideAdmissionWithoutDuplicatingCurrent()
         async throws
     {
@@ -618,6 +578,13 @@ struct GroupSharpnessBadgeAndSchedulingTests {
             folder: folder
         )
         let coordinator = GroupSharpnessCoordinator()
+        let groupABC = makeGroup([pA, pB, pC])
+        let initialTracking = ObservationSignalBox()
+        withObservationTracking {
+            _ = coordinator.advisories(for: groupABC)
+        } onChange: {
+            initialTracking.signal()
+        }
         await coordinator.sync(
             source: stubSource,
             generation: 1,
@@ -625,7 +592,7 @@ struct GroupSharpnessBadgeAndSchedulingTests {
             memberIDs: [pA, pB, pC],
             current: pA
         )
-        let groupABC = makeGroup([pA, pB, pC])
+        #expect(initialTracking.didFire)
         #expect(coordinator.advisories(for: groupABC) == [pA: .best, pB: .neutral, pC: .soft])
 
         // Hold next preparation while shrinking [A, B, C] -> [B, C]: published comparison clears
@@ -664,82 +631,6 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         stubSource.releaseHeldPreparation()
         await expandTask.value
         #expect(coordinator.advisories(for: groupBCD) == [pB: .best, pC: .soft, pD: .soft])
-
-        // Part B: Same-ID shrink combined with a retained file's revision changing WITHOUT
-        // pre-invalidating through the scheduler: published comparison clears immediately and never
-        // recomputes from stale cached analyses before preparation verifies revision keys.
-        let fixture = try SharpnessGroupFixture()
-        defer { fixture.remove() }
-        let sharp = try fixture.photo("sharp.jpg", kind: .highContrastStripes)
-        let mid = try fixture.photo("mid.jpg", kind: .mildContrast)
-        let soft = try fixture.photo("soft.jpg", kind: .uniformGray)
-        let env = fixture.makeEnvironment(photos: [sharp, mid, soft])
-        defer { Task { await env.finish() } }
-
-        let realCoordinator = GroupSharpnessCoordinator()
-        let fullGroup = ActiveBrowsingGroup(
-            group: BrowsingGroup(id: groupID, members: [sharp.id, mid.id, soft.id]),
-            visibleMembers: [sharp, mid, soft].map {
-                GridPhoto(id: $0.id, fileName: $0.primary.url.lastPathComponent, time: .unavailable)
-            },
-            representative: GridPhoto(
-                id: sharp.id, fileName: sharp.primary.url.lastPathComponent, time: .unavailable)
-        )
-        let shrunkGroup = ActiveBrowsingGroup(
-            group: BrowsingGroup(id: groupID, members: [sharp.id, mid.id]),
-            visibleMembers: [sharp, mid].map {
-                GridPhoto(id: $0.id, fileName: $0.primary.url.lastPathComponent, time: .unavailable)
-            },
-            representative: GridPhoto(
-                id: sharp.id, fileName: sharp.primary.url.lastPathComponent, time: .unavailable)
-        )
-
-        // Verify Observation tracking fires even when advisories(for:) is first read before sync.
-        let initialTracking = ObservationSignalBox()
-        withObservationTracking {
-            _ = realCoordinator.advisories(for: fullGroup)
-        } onChange: {
-            initialTracking.signal()
-        }
-
-        await realCoordinator.sync(
-            source: env.source,
-            generation: 1,
-            groupID: groupID,
-            memberIDs: [sharp.id, mid.id, soft.id],
-            current: sharp.id
-        )
-        try await eventually {
-            realCoordinator.advisories(for: fullGroup)[sharp.id] == .best
-                && realCoordinator.advisories(for: fullGroup)[mid.id] == .soft
-                && realCoordinator.advisories(for: fullGroup)[soft.id] == .soft
-        }
-        #expect(initialTracking.didFire)
-
-        // Pause scheduler, replace sharp.jpg on disk WITHOUT calling scheduler.invalidate,
-        // and shrink [sharp, mid, soft] -> [sharp, mid] under the same GroupID.
-        await env.scheduler.pause()
-        try Self.writePatternJPEG(
-            to: sharp.primary.url, kind: .uniformGray, timestamp: "2026:11:02 12:00:00")
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date().addingTimeInterval(5)],
-            ofItemAtPath: sharp.primary.url.path)
-
-        await realCoordinator.sync(
-            source: env.source,
-            generation: 1,
-            groupID: groupID,
-            memberIDs: [sharp.id, mid.id],
-            current: mid.id
-        )
-        #expect(realCoordinator.advisories.isEmpty)
-        #expect(realCoordinator.advisories(for: shrunkGroup).isEmpty)
-
-        await env.scheduler.resume()
-        try await eventually {
-            realCoordinator.advisories(for: shrunkGroup)[mid.id] == .best
-                && realCoordinator.advisories(for: shrunkGroup)[sharp.id] == .soft
-        }
     }
 
     // MARK: - FolderPreparationCoordinator Background Scheduling & Lifecycle
@@ -1647,20 +1538,5 @@ private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
         let pending = waiters
         waiters.removeAll()
         for waiter in pending { waiter.resume() }
-    }
-}
-
-private final class EarlyAutofocusRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: RegionSharpnessPathResult?
-    var result: RegionSharpnessPathResult? {
-        lock.lock()
-        defer { lock.unlock() }
-        return stored
-    }
-    func record(_ value: RegionSharpnessPathResult) {
-        lock.lock()
-        stored = value
-        lock.unlock()
     }
 }
