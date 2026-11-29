@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// The location selected for a metadata field. A missing field has no location.
 public enum MetadataLocation: Sendable, Equatable {
@@ -66,6 +67,34 @@ public struct ImageMetadata: Sendable, Equatable {
     public let focalLength35mmEquivalent: MetadataField<Double>
     public let fileCreationTime: MetadataField<Date>
     public let fileModificationTime: MetadataField<Date>
+    /// EXIF base orientation (`1...8`), defaulting to `.up` when absent or invalid.
+    public let exifOrientation: CGImagePropertyOrientation
+
+    public init(
+        captureTime: MetadataField<CaptureTime>,
+        subseconds: MetadataField<String>,
+        utcOffset: MetadataField<Int>,
+        model: MetadataField<String>,
+        bodySerial: MetadataField<String>,
+        lens: MetadataField<String>,
+        focalLengthMillimetres: MetadataField<Double>,
+        focalLength35mmEquivalent: MetadataField<Double>,
+        fileCreationTime: MetadataField<Date>,
+        fileModificationTime: MetadataField<Date>,
+        exifOrientation: CGImagePropertyOrientation = .up
+    ) {
+        self.captureTime = captureTime
+        self.subseconds = subseconds
+        self.utcOffset = utcOffset
+        self.model = model
+        self.bodySerial = bodySerial
+        self.lens = lens
+        self.focalLengthMillimetres = focalLengthMillimetres
+        self.focalLength35mmEquivalent = focalLength35mmEquivalent
+        self.fileCreationTime = fileCreationTime
+        self.fileModificationTime = fileModificationTime
+        self.exifOrientation = exifOrientation
+    }
 
     /// Prefers 35mm-equivalent focal length when present and valid, falling back to actual focal length.
     public var effectiveFocalLengthMillimetres: Double? {

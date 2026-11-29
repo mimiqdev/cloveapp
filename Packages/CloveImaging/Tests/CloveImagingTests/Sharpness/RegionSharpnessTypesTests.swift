@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 
 @testable import CloveImaging
@@ -75,6 +76,61 @@ import Testing
             let last = NormalizedRegion.displayPoint(x: 0.75, y: 0.75, orientation: orientation)
             #expect(first.0 == expected.0 && first.1 == expected.1, "orientation \(orientation)")
             #expect(last.0 == expected.2 && last.1 == expected.3, "orientation \(orientation)")
+        }
+    }
+
+    @Test func rotatedQuarterTurnsWrapAndCompose() {
+        // An asymmetric rectangle near the top-left corner rotates into each corner in order.
+        let sample = NormalizedRegion(x: 0.1, y: 0.2, width: 0.3, height: 0.1)
+
+        let clockwiseOne = sample.rotated(quarterTurnsClockwise: 1)
+        #expect(abs(clockwiseOne.x - 0.7) < 1e-9)
+        #expect(abs(clockwiseOne.y - 0.1) < 1e-9)
+        #expect(abs(clockwiseOne.width - 0.1) < 1e-9)
+        #expect(abs(clockwiseOne.height - 0.3) < 1e-9)
+
+        let clockwiseTwo = sample.rotated(quarterTurnsClockwise: 2)
+        #expect(abs(clockwiseTwo.x - 0.6) < 1e-9)
+        #expect(abs(clockwiseTwo.y - 0.7) < 1e-9)
+        #expect(abs(clockwiseTwo.width - 0.3) < 1e-9)
+        #expect(abs(clockwiseTwo.height - 0.1) < 1e-9)
+
+        let clockwiseThree = sample.rotated(quarterTurnsClockwise: 3)
+        #expect(abs(clockwiseThree.x - 0.2) < 1e-9)
+        #expect(abs(clockwiseThree.y - 0.6) < 1e-9)
+        #expect(abs(clockwiseThree.width - 0.1) < 1e-9)
+        #expect(abs(clockwiseThree.height - 0.3) < 1e-9)
+
+        for turns in -4...7 {
+            let direct = sample.rotated(quarterTurnsClockwise: turns)
+            let normalizedTurns = ((turns % 4) + 4) % 4
+            var stepped = sample
+            for _ in 0..<normalizedTurns {
+                stepped = stepped.rotated(quarterTurnsClockwise: 1)
+            }
+            #expect(abs(direct.x - stepped.x) < 1e-9, "turns \(turns)")
+            #expect(abs(direct.y - stepped.y) < 1e-9, "turns \(turns)")
+            #expect(abs(direct.width - stepped.width) < 1e-9, "turns \(turns)")
+            #expect(abs(direct.height - stepped.height) < 1e-9, "turns \(turns)")
+        }
+    }
+
+    @Test func transformedFromBaseToEffectiveMatchesDirectExifProjectionAcrossAllPairs() {
+        let storageRegion = NormalizedRegion(x: 0.1, y: 0.2, width: 0.35, height: 0.15)
+        let orientations: [CGImagePropertyOrientation] = [
+            .up, .upMirrored, .down, .downMirrored, .leftMirrored, .right, .rightMirrored, .left,
+        ]
+        for base in orientations {
+            let displayed = storageRegion.oriented(forExifOrientation: Int(base.rawValue))
+            for effective in orientations {
+                let expected = storageRegion.oriented(forExifOrientation: Int(effective.rawValue))
+                let actual = displayed.transformed(from: base, to: effective)
+                #expect(
+                    abs(actual.x - expected.x) < 1e-9 && abs(actual.y - expected.y) < 1e-9
+                        && abs(actual.width - expected.width) < 1e-9
+                        && abs(actual.height - expected.height) < 1e-9,
+                    "\(base.rawValue) -> \(effective.rawValue)")
+            }
         }
     }
 }

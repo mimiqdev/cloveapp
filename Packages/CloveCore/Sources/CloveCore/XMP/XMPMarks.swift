@@ -1,6 +1,6 @@
 import Foundation
 
-/// One XMP property Clove owns: the rating, colour label, or keywords.
+/// One XMP property Clove owns: the rating, colour label, keywords, or orientation.
 ///
 /// PRD P0-07 limits XMP interoperability to standard metadata properties, so there is
 /// deliberately no Clove namespace and no separate Reject field: Reject is the standard rating
@@ -14,6 +14,8 @@ public enum XMPProperty: String, CaseIterable, Hashable, Sendable {
     case label
     /// `dc:subject`, the unordered bag of keywords from Dublin Core.
     case keywords
+    /// `tiff:Orientation`, the EXIF/TIFF `1...8` orientation value or external integer.
+    case orientation
 
     /// The `http://ns.adobe.com/xap/1.0/` namespace URI shared by `xmp:Rating` and `xmp:Label`.
     /// PRD P0-07 and How marks reach disk, rule 4.
@@ -25,11 +27,15 @@ public enum XMPProperty: String, CaseIterable, Hashable, Sendable {
     /// The `http://ns.adobe.com/lightroom/1.0/` namespace URI used by `lr:hierarchicalSubject`.
     public static let lightroomNamespaceURI = "http://ns.adobe.com/lightroom/1.0/"
 
+    /// The `http://ns.adobe.com/tiff/1.0/` namespace URI used by `tiff:Orientation`.
+    public static let tiffNamespaceURI = "http://ns.adobe.com/tiff/1.0/"
+
     /// The namespace URI that owns this property.
     public var propertyNamespaceURI: String {
         switch self {
         case .rating, .label: return Self.namespaceURI
         case .keywords: return Self.dublinCoreNamespaceURI
+        case .orientation: return Self.tiffNamespaceURI
         }
     }
 
@@ -39,6 +45,7 @@ public enum XMPProperty: String, CaseIterable, Hashable, Sendable {
         case .rating: return "Rating"
         case .label: return "Label"
         case .keywords: return "subject"
+        case .orientation: return "Orientation"
         }
     }
 
@@ -47,6 +54,51 @@ public enum XMPProperty: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .rating, .label: return "xmp"
         case .keywords: return "dc"
+        case .orientation: return "tiff"
+        }
+    }
+}
+
+/// An orientation exactly as a packet holds it.
+///
+/// Valid EXIF/TIFF orientations `1...8` are represented as `.oriented(PhotoOrientation)`.
+/// Out-of-range integers written by external tools stay `.external(Int)` and are preserved
+/// verbatim unless Clove explicitly replaces or clears the orientation.
+public enum XMPOrientation: Hashable, Sendable {
+    /// No `tiff:Orientation` property was present in the packet.
+    case unset
+    /// A standard EXIF/TIFF orientation in `1...8`.
+    case oriented(PhotoOrientation)
+    /// An integer outside `1...8`, kept verbatim when untouched.
+    case external(Int)
+
+    /// Classifies an integer without clamping it, so out-of-range values stay external.
+    public init(_ value: Int) {
+        if let orientation = PhotoOrientation(rawValue: value) {
+            self = .oriented(orientation)
+        } else {
+            self = .external(value)
+        }
+    }
+
+    /// The in-range orientation, or `nil` when unset or holding an external value.
+    public var orientation: PhotoOrientation? {
+        guard case .oriented(let orientation) = self else { return nil }
+        return orientation
+    }
+
+    /// The external integer, or `nil` when unset or inside `1...8`.
+    public var externalValue: Int? {
+        guard case .external(let value) = self else { return nil }
+        return value
+    }
+
+    /// The integer value to serialize (`1...8` or external integer), or `nil` when unset.
+    var rawIntegerValue: Int? {
+        switch self {
+        case .unset: nil
+        case .oriented(let orientation): orientation.rawValue
+        case .external(let value): value
         }
     }
 }
@@ -88,7 +140,7 @@ public enum XMPRating: Hashable, Sendable {
     }
 }
 
-/// Ratings, colour labels, and keywords read from one XMP packet.
+/// Ratings, colour labels, keywords, and orientation read from one XMP packet.
 ///
 /// Reject needs no field of its own: it is the rating −1 written by the same `xmp:Rating`
 /// property (decision record `reject-as-rating.md`). An unknown label keeps its exact external
@@ -100,16 +152,20 @@ public struct XMPMarks: Hashable, Sendable {
     public var label: ColourLabel
     /// The ordered, deduplicated keywords read from `dc:subject`.
     public var keywords: [String]
+    /// The `tiff:Orientation` (`1...8`), `.unset` when absent, or an external integer kept verbatim.
+    public var orientation: XMPOrientation
 
     /// Creates marks; the default is the reading of a packet with no owned properties.
     public init(
         rating: XMPRating = .unrated,
         label: ColourLabel = .clear,
-        keywords: [String] = []
+        keywords: [String] = [],
+        orientation: XMPOrientation = .unset
     ) {
         self.rating = rating
         self.label = label
         self.keywords = PhotoKeywords.deduplicated(keywords)
+        self.orientation = orientation
     }
 
     /// The marks of a packet that holds none of the owned properties.

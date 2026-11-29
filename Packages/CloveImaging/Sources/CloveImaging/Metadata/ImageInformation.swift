@@ -16,12 +16,14 @@ public struct ImageInformation: Sendable, Equatable {
     public let fileSizeBytes: Int64?
     public let pixelWidth: Int?
     public let pixelHeight: Int?
+    public let exifOrientation: CGImagePropertyOrientation
 
     public init(
         captureWallTime: Date? = nil, subseconds: String? = nil, camera: String? = nil,
         bodySerial: String? = nil, lens: String? = nil, exposureSeconds: Double? = nil,
         aperture: Double? = nil, iso: Int? = nil, focalLengthMillimetres: Double? = nil,
-        fileSizeBytes: Int64? = nil, pixelWidth: Int? = nil, pixelHeight: Int? = nil
+        fileSizeBytes: Int64? = nil, pixelWidth: Int? = nil, pixelHeight: Int? = nil,
+        exifOrientation: CGImagePropertyOrientation = .up
     ) {
         self.captureWallTime = captureWallTime
         self.subseconds = subseconds
@@ -35,6 +37,7 @@ public struct ImageInformation: Sendable, Equatable {
         self.fileSizeBytes = fileSizeBytes
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
+        self.exifOrientation = exifOrientation
     }
 }
 
@@ -76,7 +79,8 @@ enum ImageInformationParser {
             focalLengthMillimetres: metadata.focalLengthMillimetres.value,
             fileSizeBytes: fileSize.flatMap { $0 >= 0 ? Int64($0) : nil },
             pixelWidth: positiveInteger(properties["PixelWidth"]),
-            pixelHeight: positiveInteger(properties["PixelHeight"]))
+            pixelHeight: positiveInteger(properties["PixelHeight"]),
+            exifOrientation: MetadataParser.orientation(in: properties))
     }
 
     private static func positiveNumber(_ raw: Any?) -> Double? {

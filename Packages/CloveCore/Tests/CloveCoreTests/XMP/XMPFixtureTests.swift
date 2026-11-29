@@ -26,7 +26,11 @@ private func assertRoundTrip(_ data: Data, _ name: String) throws {
 
     #expect(
         try xmpCodec.read(edited)
-            == XMPMarks(rating: .rated(rating), label: targetLabel, keywords: before.keywords),
+            == XMPMarks(
+                rating: .rated(rating),
+                label: targetLabel,
+                keywords: before.keywords,
+                orientation: before.orientation),
         "\(name)"
     )
     let interop = try #require(
@@ -34,6 +38,14 @@ private func assertRoundTrip(_ data: Data, _ name: String) throws {
     #expect(interop.rating == "3", "\(name)")
     #expect(interop.label == "Green", "\(name)")
     #expect(interop.keywords == before.keywords, "\(name)")
+    switch before.orientation {
+    case .unset:
+        #expect(interop.orientation == nil, "\(name)")
+    case .oriented(let orientation):
+        #expect(interop.orientation == String(orientation.rawValue), "\(name)")
+    case .external(let value):
+        #expect(interop.orientation == String(value), "\(name)")
+    }
     #expect(
         try XMPPreservation.outsideOwnedMarks(data)
             == XMPPreservation.outsideOwnedMarks(edited),
@@ -43,34 +55,41 @@ private func assertRoundTrip(_ data: Data, _ name: String) throws {
 }
 
 private let committedMarks:
-    [(name: String, rating: XMPRating, label: ColourLabel, keywords: [String])] = [
-        ("capture-one.xmp", XMPRating(3), ColourLabel(colour: .green), ["studio", "test shot"]),
-        ("custom-namespace-nested.xmp", XMPRating(2), ColourLabel(colour: .blue), []),
-        ("empty-description.xmp", .unrated, .clear, []),
-        ("label-orange.xmp", XMPRating(1), ColourLabel(colour: .orange), ["to review"]),
-        ("label-pink.xmp", XMPRating(2), ColourLabel(colour: .pink), ["portfolio"]),
+    [(
+        name: String, rating: XMPRating, label: ColourLabel, keywords: [String],
+        orientation: XMPOrientation
+    )] = [
+        (
+            "capture-one.xmp", XMPRating(3), ColourLabel(colour: .green), ["studio", "test shot"],
+            .oriented(.up)
+        ),
+        ("custom-namespace-nested.xmp", XMPRating(2), ColourLabel(colour: .blue), [], .unset),
+        ("empty-description.xmp", .unrated, .clear, [], .unset),
+        ("label-orange.xmp", XMPRating(1), ColourLabel(colour: .orange), ["to review"], .unset),
+        ("label-pink.xmp", XMPRating(2), ColourLabel(colour: .pink), ["portfolio"], .unset),
         (
             "lightroom-full.xmp", XMPRating(5), ColourLabel(colour: .purple),
-            ["harbour", "winter", "Norway"]
+            ["harbour", "winter", "Norway"], .unset
         ),
         (
             "photo-mechanic.xmp", XMPRating(4), ColourLabel(colour: .red),
-            ["fishing", "harbour", "dawn"]
+            ["fishing", "harbour", "dawn"], .unset
         ),
         (
             "rating-minus-one.xmp", .rated(.rejected), .clear,
-            ["soft focus", "reject candidate"]
+            ["soft focus", "reject candidate"], .unset
         ),
     ]
 
 @Test func readsTheCommittedSidecars() throws {
     let packets = try XMPTestFixtures.committedPackets()
-    for (name, rating, label, keywords) in committedMarks {
+    for (name, rating, label, keywords, orientation) in committedMarks {
         let data = try #require(packets.first { $0.name == name }?.data, "\(name) is missing")
         let marks = try xmpCodec.read(data)
         #expect(marks.rating == rating, "\(name)")
         #expect(marks.label == label, "\(name)")
         #expect(marks.keywords == keywords, "\(name)")
+        #expect(marks.orientation == orientation, "\(name)")
     }
 }
 
@@ -95,7 +114,8 @@ private let committedMarks:
 
 @Test func imageIOReadsTheSameMarksAsTheCodec() throws {
     let packets = try XMPTestFixtures.committedPackets()
-    for (name, rating, label, keywords) in committedMarks where name != "empty-description.xmp" {
+    for (name, rating, label, keywords, orientation) in committedMarks
+    where name != "empty-description.xmp" {
         let data = try #require(packets.first { $0.name == name }?.data, "\(name) is missing")
         let interop = try #require(
             XMPImageIOReader.marks(from: data), "\(name) was refused by ImageIO")
@@ -112,6 +132,14 @@ private let committedMarks:
             #expect(interop.label == label.rawValue, "\(name)")
         }
         #expect(interop.keywords == keywords, "\(name)")
+        switch orientation {
+        case .unset:
+            #expect(interop.orientation == nil, "\(name)")
+        case .oriented(let value):
+            #expect(interop.orientation == String(value.rawValue), "\(name)")
+        case .external(let value):
+            #expect(interop.orientation == String(value), "\(name)")
+        }
     }
 }
 

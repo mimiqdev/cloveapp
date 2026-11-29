@@ -45,6 +45,22 @@ enum XMPPreservation {
                     in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
             }
         }
+        for prefix in try prefixes(
+            in: text, namespaceURI: #"http://ns\.adobe\.com/tiff/1\.0/"#)
+        {
+            let escapedPrefix = NSRegularExpression.escapedPattern(for: prefix)
+            let name = "\(escapedPrefix):Orientation"
+            let patterns = [
+                "\\s+\(name)\\s*=\\s*(\"[^\"]*\"|'[^']*')",
+                "<\(name)(?:\\s[^>]*)?/>",
+                "<\(name)(?:\\s[^>]*)?>[^<]*</\(name)>",
+            ]
+            for pattern in patterns {
+                let expression = try NSRegularExpression(pattern: pattern)
+                text = expression.stringByReplacingMatches(
+                    in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+            }
+        }
         let expansion = try NSRegularExpression(
             pattern: "(<rdf:Description[^>]*)></rdf:Description>")
         return expansion.stringByReplacingMatches(
@@ -65,8 +81,10 @@ enum XMPPreservation {
 
 /// Independent reading through ImageIO, which is not the codec under test.
 enum XMPImageIOReader {
-    /// `xmp:Rating`, `xmp:Label`, and `dc:subject` as ImageIO reads them, or `nil` when it refuses.
-    static func marks(from data: Data) -> (rating: String?, label: String?, keywords: [String])? {
+    /// `xmp:Rating`, `xmp:Label`, `dc:subject`, and `tiff:Orientation` as ImageIO reads them, or `nil` when it refuses.
+    static func marks(from data: Data) -> (
+        rating: String?, label: String?, keywords: [String], orientation: String?
+    )? {
         guard let metadata = CGImageMetadataCreateFromXMPData(data as CFData) else {
             return nil
         }
@@ -76,6 +94,9 @@ enum XMPImageIOReader {
         let label =
             CGImageMetadataCopyStringValueWithPath(
                 metadata, nil, "xmp:Label" as CFString) as String?
+        let orientation =
+            CGImageMetadataCopyStringValueWithPath(
+                metadata, nil, "tiff:Orientation" as CFString) as String?
         var keywords: [String] = []
         if let subjectTag = CGImageMetadataCopyTagWithPath(
             metadata, nil, "dc:subject" as CFString),
@@ -92,6 +113,6 @@ enum XMPImageIOReader {
                 }
             }
         }
-        return (rating, label, keywords)
+        return (rating, label, keywords, orientation)
     }
 }

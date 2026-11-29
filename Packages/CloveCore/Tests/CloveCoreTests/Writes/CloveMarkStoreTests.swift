@@ -292,6 +292,65 @@ private func makeStore(_ folder: WriteTestFolder, _ double: WriteFileSystemDoubl
     #expect(moved.keywords == ["sea", "dawn"])
 }
 
+@Test func storedOrientationPersistsReloadsClearsAndRejectsInvalidJSON() async throws {
+    let folder = try WriteTestFolder()
+    defer { folder.remove() }
+    let store = makeStore(folder, WriteFileSystemDouble())
+    let identity = try makeIdentity("orientation")
+
+    // Legacy version-1 JSON without `orientation` decodes cleanly with `orientation == nil`.
+    try FileManager.default.createDirectory(
+        at: folder.file("store"), withIntermediateDirectories: true)
+    let file = await store.fileURL(for: identity.folderID)
+    let legacyJSON = """
+        {"version":1,"folderID":"\(identity.folderID.rawValue)","photos":\
+        [{"relativeFolderPath":"\(identity.relativeFolderPath)","stem":"\(identity.stem)",\
+        "rating":3}]}
+        """
+    try Data(legacyJSON.utf8).write(to: file)
+    let legacy = try #require(try await store.marks(for: identity))
+    #expect(legacy.orientation == nil)
+    #expect(legacy.rating == three)
+
+    // Persist orientation override alongside existing rating, and reload from a fresh store instance.
+    try await store.apply(CloveMarkChange(orientation: .set(.oriented(.right))), to: identity)
+    let reloadedStore = makeStore(folder, WriteFileSystemDouble())
+    let rotated = try #require(try await reloadedStore.marks(for: identity))
+    #expect(rotated.rating == three)
+    #expect(rotated.orientation == .right)
+
+    // Clear Reject and rekey both preserve stored orientation.
+    try await reloadedStore.apply(CloveMarkChange(rating: .rejected), to: identity)
+    #expect(try await reloadedStore.clearReject(for: identity))
+    #expect(try await reloadedStore.marks(for: identity)?.orientation == .right)
+
+    let movedIdentity = PhotoIdentity(
+        folderID: identity.folderID, relativeFolderPath: "Sub", stem: "MOVED")
+    try await reloadedStore.rekey(from: identity, to: movedIdentity)
+    #expect(try await reloadedStore.marks(for: movedIdentity)?.orientation == .right)
+
+    // Clearing orientation when no other marks remain removes the photo entry.
+    try await reloadedStore.apply(CloveMarkChange(orientation: .set(.unset)), to: movedIdentity)
+    #expect(try await reloadedStore.marks(for: movedIdentity) == nil)
+
+    // Invalid stored orientation (outside 1...8) is treated as corrupt storage.
+    let invalidJSON = """
+        {"version":1,"folderID":"\(identity.folderID.rawValue)","photos":\
+        [{"relativeFolderPath":"\(identity.relativeFolderPath)","stem":"\(identity.stem)",\
+        "orientation":9}]}
+        """
+    try Data(invalidJSON.utf8).write(to: file)
+    do {
+        _ = try await reloadedStore.marks(for: identity)
+        Issue.record("Expected an out-of-range orientation to be refused")
+    } catch let error as CloveMarkStoreError {
+        guard case .corruptStorage = error else {
+            Issue.record("Expected corruptStorage, got \(error)")
+            return
+        }
+    }
+}
+
 /// A photo identity for a test folder.
 private func makeIdentity(_ name: String = "folder") throws -> PhotoIdentity {
     PhotoIdentity(

@@ -59,6 +59,9 @@ public enum XMPCodecError: Error, Hashable, Sendable {
     /// `xmp:Rating` is not an integer, so it is neither an in-range nor an external rating.
     case invalidRating(String)
 
+    /// `tiff:Orientation` is not an integer, so it is neither a valid nor an external orientation.
+    case invalidOrientation(String)
+
     /// XML 1.0 cannot carry this text, so no byte-preserving write can represent it.
     case unsupportedLabelText
 
@@ -101,6 +104,8 @@ extension XMPCodecError: CustomStringConvertible {
             return "The XMP packet holds a qualified or structured \(property.localName)."
         case .invalidRating(let text):
             return "The XMP rating \(text.debugDescription) is not an integer."
+        case .invalidOrientation(let text):
+            return "The XMP orientation \(text.debugDescription) is not an integer."
         case .unsupportedLabelText:
             return "The label contains a character XML 1.0 cannot carry."
         case .unsupportedKeywordText:

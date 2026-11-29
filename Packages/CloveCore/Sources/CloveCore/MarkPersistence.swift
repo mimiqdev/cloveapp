@@ -21,6 +21,8 @@ public struct MarkPersistence: Hashable, Sendable {
     public let label: MarkDestination
     /// Where new keywords are saved (G1 decisions 2 and 6).
     public let keywords: MarkDestination
+    /// Where an orientation override is saved (XMP `tiff:Orientation` for RAW, Clove storage for standalone).
+    public let orientation: MarkDestination
 
     /// Routes RAW marks to a resolved sidecar, or models a new extension-replacing destination.
     /// Existing spelling is reused when supplied; discovery remains the caller's job.
@@ -37,5 +39,6 @@ public struct MarkPersistence: Hashable, Sendable {
         self.rating = metadata
         self.label = metadata
         self.keywords = metadata
+        self.orientation = metadata
     }
 }

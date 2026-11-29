@@ -156,6 +156,9 @@ struct XMPPacket {
         if name.namespace == XMPProperty.dublinCoreNamespaceURI && name.localName == "subject" {
             return .keywords
         }
+        if name.namespace == XMPProperty.tiffNamespaceURI && name.localName == "Orientation" {
+            return .orientation
+        }
         return nil
     }
 }
