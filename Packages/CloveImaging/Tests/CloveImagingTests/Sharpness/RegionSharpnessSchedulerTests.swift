@@ -16,21 +16,27 @@ final class GatedSharpnessReader: RegionSharpnessReading, @unchecked Sendable {
         var activeProperties = 0
         var peakProperties = 0
         var previewAnswers: [String: Result<CGImage, RegionImageFailure>] = [:]
+        var highResolutionAnswers: [String: Result<CGImage, RegionImageFailure>] = [:]
         var defaultProperties: ImageProperties?
         var propertiesCount: [String: Int] = [:]
         var previewCount: [String: Int] = [:]
+        var highResolutionCount: [String: Int] = [:]
         var activePreview = 0
         var peakPreview = 0
+        var activeHighResolution = 0
+        var peakHighResolution = 0
     }
 
     private let preview = SharpnessScene.flat(width: 32, height: 24)
+    private let defaultHighResolution = SharpnessScene.checkerboard(
+        width: 128, height: 128, cell: 4)
 
     /// The gate every read parks on: a held kind parks every read of that kind until it is
     /// released. Reference semantics, shared by the reader and the test.
     let reads = ReadGate()
 
     final class ReadGate: Sendable {
-        enum Kind: String, Sendable { case properties, preview }
+        enum Kind: String, Sendable { case properties, preview, highResolution }
         private struct State {
             var held: Set<Kind> = []
             var waiters: [Kind: [CheckedContinuation<Void, Never>]] = [:]
@@ -38,6 +44,7 @@ final class GatedSharpnessReader: RegionSharpnessReading, @unchecked Sendable {
         private let state = Mutex(State())
         private let parkedProperties = AsyncStream<Void>.makeStream()
         private let parkedPreviews = AsyncStream<Void>.makeStream()
+        private let parkedHighResolutions = AsyncStream<Void>.makeStream()
 
         private func parkedStream(for kind: Kind) -> (
             stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation
@@ -45,6 +52,7 @@ final class GatedSharpnessReader: RegionSharpnessReading, @unchecked Sendable {
             switch kind {
             case .properties: parkedProperties
             case .preview: parkedPreviews
+            case .highResolution: parkedHighResolutions
             }
         }
 
@@ -60,19 +68,40 @@ final class GatedSharpnessReader: RegionSharpnessReading, @unchecked Sendable {
             for waiter in pending { waiter.resume() }
         }
 
+        func releaseNext(_ kind: Kind) -> Bool {
+            let next = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                guard var waiters = state.waiters[kind], !waiters.isEmpty else { return nil }
+                let first = waiters.removeFirst()
+                state.waiters[kind] = waiters
+                return first
+            }
+            next?.resume()
+            return next != nil
+        }
+
+        func releaseLast(_ kind: Kind) -> Bool {
+            let last = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                guard var waiters = state.waiters[kind], !waiters.isEmpty else { return nil }
+                let popped = waiters.removeLast()
+                state.waiters[kind] = waiters
+                return popped
+            }
+            last?.resume()
+            return last != nil
+        }
+
         func waitIfHeld(_ kind: Kind) async {
-            while state.withLock({ $0.held.contains(kind) }) {
-                await withCheckedContinuation { continuation in
-                    let parked = state.withLock { state -> Bool in
-                        guard state.held.contains(kind) else { return false }
-                        state.waiters[kind, default: []].append(continuation)
-                        return true
-                    }
-                    if parked {
-                        parkedStream(for: kind).continuation.yield(())
-                    } else {
-                        continuation.resume()
-                    }
+            guard state.withLock({ $0.held.contains(kind) }) else { return }
+            await withCheckedContinuation { continuation in
+                let parked = state.withLock { state -> Bool in
+                    guard state.held.contains(kind) else { return false }
+                    state.waiters[kind, default: []].append(continuation)
+                    return true
+                }
+                if parked {
+                    parkedStream(for: kind).continuation.yield(())
+                } else {
+                    continuation.resume()
                 }
             }
         }
@@ -101,6 +130,16 @@ final class GatedSharpnessReader: RegionSharpnessReading, @unchecked Sendable {
                 $0.previewAnswers[file] = .failure(failure)
             } else {
                 $0.previewAnswers.removeValue(forKey: file)
+            }
+        }
+    }
+
+    func setHighResolution(_ result: Result<CGImage, RegionImageFailure>?, for file: String) {
+        lock.withLock {
+            if let result {
+                $0.highResolutionAnswers[file] = result
+            } else {
+                $0.highResolutionAnswers.removeValue(forKey: file)
             }
         }
     }
@@ -135,11 +174,30 @@ final class GatedSharpnessReader: RegionSharpnessReading, @unchecked Sendable {
         }
     }
 
+    func highResolution(
+        _ request: RegionSharpnessRequest
+    ) async -> Result<CGImage, RegionImageFailure> {
+        let name = request.primaryURL.lastPathComponent
+        lock.withLock { state in
+            state.highResolutionCount[name, default: 0] += 1
+            state.activeHighResolution += 1
+            state.peakHighResolution = max(state.peakHighResolution, state.activeHighResolution)
+        }
+        await reads.waitIfHeld(.highResolution)
+        lock.withLock { $0.activeHighResolution -= 1 }
+        return lock.withLock { state -> Result<CGImage, RegionImageFailure> in
+            if let custom = state.highResolutionAnswers[name] { return custom }
+            return .success(defaultHighResolution)
+        }
+    }
+
     var activePropertyReads: Int { lock.withLock { $0.activeProperties } }
     var peakPropertyReads: Int { lock.withLock { $0.peakProperties } }
     var propertiesCounts: [String: Int] { lock.withLock { $0.propertiesCount } }
     var previewCounts: [String: Int] { lock.withLock { $0.previewCount } }
+    var highResolutionCounts: [String: Int] { lock.withLock { $0.highResolutionCount } }
     var peakPreview: Int { lock.withLock { $0.peakPreview } }
+    var peakHighResolution: Int { lock.withLock { $0.peakHighResolution } }
 }
 
 /// A fake detector whose requests park on an explicit gate and record concurrency.
@@ -365,7 +423,9 @@ private func until(
     }
 
     private func releaseEverything(_ reader: GatedSharpnessReader) {
-        for kind in [.properties, .preview] as [GatedSharpnessReader.ReadGate.Kind] {
+        for kind in [.properties, .preview, .highResolution]
+            as [GatedSharpnessReader.ReadGate.Kind]
+        {
             reader.reads.release(kind)
         }
     }
@@ -833,6 +893,65 @@ private func until(
         await scheduler.close()
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledGenerationHoldingStageSlotStillCountsAgainstReplacementBudget() async throws {
+        let reader = GatedSharpnessReader()
+        reader.setProperties(afInfoProperties(), for: "same.arw")
+        reader.setProperties(afInfoProperties(), for: "third.arw")
+        let detector = GatedSharpnessDetector()
+        reader.reads.hold(.preview)
+        defer { reader.reads.release(.preview) }
+
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(reader: reader, faces: detector),
+            metadataWorkers: 2,
+            detectionWorkers: 2)
+
+        // Job 1 enters `.faceDetection` (slot 1 of 2) and blocks in an uncancellable preview.
+        let job1 = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
+        try await reader.reads.waitUntilParked(.preview)
+
+        // Invalidating drops job 1 while it still holds slot 1, then immediately starts job 2 for
+        // the exact same key (slot 2 of 2).
+        await scheduler.invalidate(sources: [URL(fileURLWithPath: "/tmp/folder/same.arw")])
+        #expect(await job1.value == nil)
+        let job2 = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
+        try await reader.reads.waitUntilParked(.preview)
+
+        // Settle job 2 while job 1 remains parked, invalidate job 2's cached result, then start
+        // job 3 for the same key. Job 3 must receive a distinct monotonic job ID rather than
+        // colliding with job 1's still-occupied stage token.
+        #expect(reader.reads.releaseLast(.preview))
+        _ = try #require(await job2.value)
+        #expect(await scheduler.snapshot().stages[.faceDetection]?.active == 1)
+
+        await scheduler.invalidate(sources: [URL(fileURLWithPath: "/tmp/folder/same.arw")])
+        let job3 = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
+        try await reader.reads.waitUntilParked(.preview)
+
+        // Job 1 and job 3 must occupy the 2 `.faceDetection` slots independently, so `third` queues
+        // rather than exceeding the budget or sharing job 1's stage token.
+        let third = Task { await scheduler.analyzeCurrent(photoRequest("third", revision: 1)) }
+        try await until("third photo queues while job 1 and job 3 occupy both slots") {
+            let stage = await scheduler.snapshot().stages[.faceDetection]
+            return stage?.active == 2 && stage?.queued == 1
+        }
+        #expect(reader.previewCounts["third.arw"] == nil)
+
+        // Releasing only job 1 frees its own slot for `third`, leaving job 3 still holding its own
+        // slot in `reader.preview`.
+        #expect(reader.reads.releaseNext(.preview))
+        try await reader.reads.waitUntilParked(.preview)
+        #expect(reader.previewCounts["third.arw"] == 1)
+        #expect(await scheduler.snapshot().stages[.faceDetection]?.active == 2)
+
+        reader.reads.release(.preview)
+        #expect(await job3.value != nil)
+        #expect(await third.value != nil)
+        #expect(reader.peakPreview <= 2)
+        await scheduler.close()
+    }
+
     @Test(.timeLimit(.minutes(1))) func invalidateCancelsOnlyMatchingPhotos() async throws {
         // #3: iteration is over a copy of the keys, so dropping inside the loop is safe, and
         // only the invalidated photo's work is dropped.
@@ -990,5 +1109,338 @@ private func until(
         #expect(reader.propertiesCounts["cached.arw"] == 1)
         #expect(reader.propertiesCounts["fresh.arw"] == nil)
         await secondScheduler.close()
+    }
+}
+
+// MARK: - Group-aware scheduling and comparison lifecycle
+
+@Suite(.imageWork, .serialized) struct GroupSharpnessSchedulingTests {
+    @Test func submitSimilarGroupsQueuesMultiPhotoGroupsAtFolderPriorityAndSkipsSingletons()
+        async throws
+    {
+        let reader = GatedSharpnessReader()
+        let detector = GatedSharpnessDetector()
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(reader: reader, faces: detector))
+        await scheduler.pause()
+
+        let singleton = [photoRequest("solo")]
+        let duplicateSingleton = [photoRequest("dup"), photoRequest("dup")]
+        let groupA = [photoRequest("a1"), photoRequest("a2"), photoRequest("a3")]
+        let groupB = [photoRequest("b1"), photoRequest("b2")]
+
+        await scheduler.submitSimilarGroups(
+            [singleton, duplicateSingleton, groupA, groupB],
+            priority: .folder,
+            mode: .scored)
+
+        let snapshot = await scheduler.snapshot()
+        #expect(snapshot.queuedByPriority[.folder] == 5)
+        #expect(snapshot.queuedByPriority[.group] == nil)
+        #expect(snapshot.queuedByPriority[.current] == nil)
+
+        await scheduler.resume()
+        for req in groupA + groupB {
+            _ = try #require(await scheduler.analyzeCurrent(req, mode: .scored))
+        }
+        #expect(reader.propertiesCounts["solo.arw"] == nil)
+        #expect(reader.highResolutionCounts["solo.arw"] == nil)
+        #expect(reader.propertiesCounts["dup.arw"] == nil)
+        #expect(reader.highResolutionCounts["dup.arw"] == nil)
+        for req in groupA + groupB {
+            #expect(reader.highResolutionCounts[req.primaryURL.lastPathComponent] == 1)
+        }
+        await scheduler.close()
+    }
+
+    private final class GatedScoringGate: Sendable {
+        private struct State {
+            var held = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            var enteredCount = 0
+            var activeCount = 0
+            var peakCount = 0
+        }
+        private let state = Mutex(State())
+        private let parkedStream = AsyncStream<Void>.makeStream()
+
+        func hold() { state.withLock { $0.held = true } }
+
+        func releaseAll() {
+            let pending = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+                state.held = false
+                let all = state.waiters
+                state.waiters.removeAll()
+                return all
+            }
+            for waiter in pending { waiter.resume() }
+        }
+
+        func waitIfHeld() async {
+            let shouldPark = state.withLock { state -> Bool in
+                state.enteredCount += 1
+                state.activeCount += 1
+                state.peakCount = max(state.peakCount, state.activeCount)
+                return state.held
+            }
+            if shouldPark {
+                await withCheckedContinuation { continuation in
+                    let parked = state.withLock { state -> Bool in
+                        guard state.held else { return false }
+                        state.waiters.append(continuation)
+                        return true
+                    }
+                    if parked {
+                        parkedStream.continuation.yield(())
+                    } else {
+                        continuation.resume()
+                    }
+                }
+            }
+            state.withLock { $0.activeCount -= 1 }
+        }
+
+        func waitUntilParked() async throws {
+            var iterator = parkedStream.stream.makeAsyncIterator()
+            try #require(await iterator.next() != nil, "Scoring gate must park while held")
+        }
+
+        var peakCount: Int { state.withLock { $0.peakCount } }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func prioritizeGroupPromotesFolderWorkToCurrentAndGroupAndDemotesPreviousGroup() async throws {
+        let reader = GatedSharpnessReader()
+        for name in ["occupant", "g1a", "g1b", "g2a", "g2b", "g2c", "solo"] {
+            reader.setProperties(afInfoProperties(), for: "\(name).arw")
+        }
+        let detector = GatedSharpnessDetector()
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(reader: reader, faces: detector))
+
+        // Occupy the sole acquisition slot so promoted and demoted group jobs accumulate in the
+        // same `.pixelAcquisition` wait queue before any of them can enter acquisition.
+        reader.reads.hold(.highResolution)
+        defer { reader.reads.release(.highResolution) }
+        let occupant = Task {
+            await scheduler.analyzeCurrent(photoRequest("occupant"), mode: .scored)
+        }
+        try await reader.reads.waitUntilParked(.highResolution)
+
+        await scheduler.pause()
+
+        let group1 = [photoRequest("g1a"), photoRequest("g1b")]
+        let group2 = [photoRequest("g2a"), photoRequest("g2b"), photoRequest("g2c")]
+        let singleton = [photoRequest("solo")]
+
+        await scheduler.submitSimilarGroups([singleton, group1, group2])
+        #expect(await scheduler.snapshot().queuedByPriority[.folder] == 5)
+
+        // Entering group1 on g1b immediately promotes g1b -> .current and g1a -> .group.
+        await scheduler.prioritizeGroup(members: group1, current: group1[1])
+        let enteredFirst = await scheduler.snapshot()
+        #expect(enteredFirst.queuedByPriority[.current] == 1)
+        #expect(enteredFirst.queuedByPriority[.group] == 1)
+        #expect(enteredFirst.queuedByPriority[.folder] == 3)
+
+        // Switching to group2 on g2a demotes group1 back to .folder and promotes group2.
+        await scheduler.prioritizeGroup(members: group2, current: group2[0])
+        let switched = await scheduler.snapshot()
+        #expect(switched.queuedByPriority[.current] == 1)
+        #expect(switched.queuedByPriority[.group] == 2)
+        #expect(switched.queuedByPriority[.folder] == 2)
+
+        // Passing a singleton demotes prior group work without queueing the singleton.
+        await scheduler.prioritizeGroup(members: singleton, current: singleton[0])
+        let demoted = await scheduler.snapshot()
+        #expect(demoted.queuedByPriority[.current] == nil)
+        #expect(demoted.queuedByPriority[.group] == nil)
+        #expect(demoted.queuedByPriority[.folder] == 5)
+
+        // Resume and wait until every promoted and demoted job is parked together at
+        // `.pixelAcquisition` behind `occupant`, then re-promote `group2`.
+        await scheduler.resume()
+        try await until("all 5 group members queue at pixelAcquisition") {
+            await scheduler.snapshot().stages[.pixelAcquisition]?.queued == 5
+        }
+        await scheduler.prioritizeGroup(members: group2, current: group2[0])
+        let waiting = await scheduler.snapshot()
+        #expect(waiting.queuedByPriority[.current] == 1)
+        #expect(waiting.queuedByPriority[.group] == 2)
+        #expect(waiting.queuedByPriority[.folder] == 2)
+        #expect(waiting.stages[.pixelAcquisition]?.queued == 5)
+
+        // Release only `occupant`: `.current` (g2a) must be admitted first, followed by the
+        // remaining `.group` members (g2b, g2c), strictly ahead of demoted `.folder` (g1a, g1b).
+        #expect(reader.reads.releaseNext(.highResolution))
+        _ = try #require(await occupant.value)
+        try await reader.reads.waitUntilParked(.highResolution)
+        #expect(reader.highResolutionCounts["g2a.arw"] == 1)
+        #expect(reader.highResolutionCounts["g2b.arw"] == nil)
+        #expect(reader.highResolutionCounts["g2c.arw"] == nil)
+        #expect(reader.highResolutionCounts["g1a.arw"] == nil)
+        #expect(reader.highResolutionCounts["g1b.arw"] == nil)
+
+        for _ in 0..<2 {
+            #expect(reader.reads.releaseNext(.highResolution))
+            try await reader.reads.waitUntilParked(.highResolution)
+        }
+        #expect(reader.highResolutionCounts["g2a.arw"] == 1)
+        #expect(reader.highResolutionCounts["g2b.arw"] == 1)
+        #expect(reader.highResolutionCounts["g2c.arw"] == 1)
+        #expect(reader.highResolutionCounts["g1a.arw"] == nil)
+        #expect(reader.highResolutionCounts["g1b.arw"] == nil)
+
+        reader.reads.release(.highResolution)
+        for req in group1 + group2 {
+            _ = try #require(await scheduler.analyzeCurrent(req, mode: .scored))
+        }
+        #expect(reader.propertiesCounts["solo.arw"] == nil)
+        await scheduler.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func decodedImageBackpressureStopsAdditionalDecodesWhileScoringIsHeld() async throws {
+        let reader = GatedSharpnessReader()
+        let requests = (0..<5).map { photoRequest("bp\($0)") }
+        for index in requests.indices {
+            reader.setProperties(afInfoProperties(), for: "bp\(index).arw")
+        }
+        let detector = GatedSharpnessDetector()
+        let scoringGate = GatedScoringGate()
+        scoringGate.hold()
+        defer { scoringGate.releaseAll() }
+
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(
+                reader: reader, faces: detector,
+                beforeScoring: { await scoringGate.waitIfHeld() }),
+            metadataWorkers: 2,
+            detectionWorkers: 1,
+            acquisitionWorkers: 1,
+            scoringWorkers: 1)
+
+        await scheduler.submitSimilarGroups([requests], priority: .folder, mode: .scored)
+        try await scoringGate.waitUntilParked()
+
+        // bp0 occupies `.regionScoring`, bp1 holds `.pixelAcquisition` while waiting to enter
+        // `.regionScoring`, and bp2..bp4 remain blocked before decoding in `.pixelAcquisition`.
+        try await until("additional decodes stop behind held scoring") {
+            let stages = await scheduler.snapshot().stages
+            return stages[.regionScoring]?.active == 1
+                && stages[.regionScoring]?.queued == 1
+                && stages[.pixelAcquisition]?.active == 1
+                && stages[.pixelAcquisition]?.queued == 3
+        }
+        #expect(reader.highResolutionCounts.values.reduce(0, +) == 2)
+        #expect(scoringGate.peakCount <= 1)
+
+        scoringGate.releaseAll()
+        for req in requests {
+            _ = try #require(await scheduler.analyzeCurrent(req, mode: .scored))
+        }
+        #expect(reader.highResolutionCounts.values.reduce(0, +) == 5)
+        let snapshot = await scheduler.snapshot()
+        #expect(snapshot.stages[.pixelAcquisition]?.finishedCount == 5)
+        #expect(snapshot.stages[.regionScoring]?.finishedCount == 5)
+        await scheduler.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func scoredBudgetsBoundAcquisitionAndScoringConcurrency() async throws {
+        let reader = GatedSharpnessReader()
+        let detector = GatedSharpnessDetector()
+        let results = RegionSharpnessResultStore(capacity: 32)
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(reader: reader, faces: detector),
+            metadataWorkers: 2,
+            detectionWorkers: 1,
+            acquisitionWorkers: 1,
+            scoringWorkers: 2,
+            results: results)
+
+        let group = (0..<12).map { photoRequest("b\($0)") }
+        await scheduler.submitSimilarGroups([group], priority: .folder, mode: .scored)
+        for req in group {
+            _ = try #require(await scheduler.analyzeCurrent(req, mode: .scored))
+        }
+        #expect(reader.peakHighResolution <= 1)
+        #expect(detector.peakConcurrency <= 1)
+        let snapshot = await scheduler.snapshot()
+        #expect(snapshot.stages[.pixelAcquisition]?.finishedCount == 12)
+        #expect(snapshot.stages[.regionScoring]?.finishedCount == 12)
+        await scheduler.close()
+    }
+
+    @Test func scoredInvalidationDegradesGroupComparisonAndRecoversAfterReanalysis() async throws {
+        let reader = GatedSharpnessReader()
+        let sharp = SharpnessScene.checkerboard(width: 128, height: 128, cell: 4)
+        let medium = SharpnessScene.blurred(sharp, radius: 1.5)
+        let soft = SharpnessScene.blurred(sharp, radius: 4.5)
+        for name in ["best", "mid", "blur"] {
+            reader.setProperties(afInfoProperties(), for: "\(name).arw")
+        }
+        reader.setHighResolution(.success(sharp), for: "best.arw")
+        reader.setHighResolution(.success(medium), for: "mid.arw")
+        reader.setHighResolution(.success(soft), for: "blur.arw")
+
+        let detector = GatedSharpnessDetector()
+        detector.setOutcome(.faces([]), for: "*")
+        let store = RegionSharpnessResultStore(capacity: 16)
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(reader: reader, faces: detector),
+            results: store)
+
+        let reqBest = photoRequest("best")
+        let reqMid = photoRequest("mid")
+        let reqBlur = photoRequest("blur")
+        let orderedIDs = ["best", "mid", "blur"]
+        let requestsByID = ["best": reqBest, "mid": reqMid, "blur": reqBlur]
+
+        for id in orderedIDs {
+            _ = try #require(await scheduler.analyzeCurrent(requestsByID[id]!, mode: .scored))
+        }
+
+        func evaluateFromCache() async -> GroupSharpnessComparison<String> {
+            let cached = await scheduler.cachedAnalyses(
+                for: orderedIDs.compactMap { requestsByID[$0] }, mode: .scored)
+            var snapshots: [String: RegionSharpnessAnalysis] = [:]
+            for id in orderedIDs {
+                let key = scheduler.resultKey(for: requestsByID[id]!, mode: .scored)
+                if let analysis = cached[key] {
+                    snapshots[id] = analysis
+                }
+            }
+            return GroupSharpnessComparison.evaluate(
+                orderedPhotoIDs: orderedIDs, analyses: snapshots)
+        }
+
+        let initial = await evaluateFromCache()
+        #expect(initial.isComplete)
+        #expect(initial.comparedKind == .cameraAutofocus)
+        #expect(initial.advisory(for: "best") == .best)
+        #expect(initial.advisory(for: "blur") == .soft)
+
+        // Presentation-only mode remains untouched and does not overwrite scored results.
+        let presentation = try #require(await scheduler.analyzeCurrent(reqBest, mode: .regionsOnly))
+        #expect(presentation.timings.pixelAcquisition == nil)
+        #expect(await evaluateFromCache() == initial)
+
+        // Source invalidation drops the stale member and degrades comparison to .neutral.
+        await scheduler.invalidate(sources: [reqBlur.primaryURL])
+        let afterInvalidation = await evaluateFromCache()
+        #expect(!afterInvalidation.isComplete)
+        #expect(afterInvalidation.comparedKind == nil)
+        #expect(orderedIDs.allSatisfy { afterInvalidation.advisory(for: $0) == .neutral })
+
+        // Re-scoring the invalidated member restores the comparison cleanly.
+        reader.setHighResolution(.success(soft), for: "blur.arw")
+        _ = try #require(await scheduler.analyzeCurrent(reqBlur, mode: .scored))
+        let recovered = await evaluateFromCache()
+        #expect(recovered.isComplete)
+        #expect(recovered.advisory(for: "best") == .best)
+        #expect(recovered.advisory(for: "blur") == .soft)
+
+        await scheduler.close()
     }
 }

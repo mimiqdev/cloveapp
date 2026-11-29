@@ -32,10 +32,18 @@ struct DetailRegionSharpnessReadingTests {
         #expect(previewImage.width < previewImage.height)
         #expect(
             max(previewImage.width, previewImage.height) <= RegionSharpnessAnalyzer.previewPixels)
+
+        let highResolution = await reading.highResolution(request)
+        guard case .success(let fullImage) = highResolution else {
+            Issue.record("Expected full-resolution pixels")
+            return
+        }
+        // Orientation 6 swaps the stored 1200×800 to 800×1200 display pixels.
+        #expect(fullImage.width == 800 && fullImage.height == 1200)
     }
 
     @Test(.enabled(if: DetailFixtures.hasFormats))
-    func facePreviewUsesOnlyTheBoundedPreviewLane() async throws {
+    func facePreviewUsesOnlyTheBoundedPreviewLaneAndHighResolutionSharesPipeline() async throws {
         let directory = try DetailTestDirectory()
         defer { directory.remove() }
         let gate = DetailReadGate()
@@ -56,6 +64,14 @@ struct DetailRegionSharpnessReadingTests {
         #expect(max(pixels.width, pixels.height) <= RegionSharpnessAnalyzer.previewPixels)
         #expect(await gate.previewPaths.count == 1)
         #expect(await gate.nativePaths.isEmpty)
+
+        let highRes = await reading.highResolution(request)
+        guard case .success = highRes else {
+            Issue.record("Expected high-resolution pixels")
+            return
+        }
+        #expect(await gate.previewPaths.count == 1)
+        #expect(await gate.nativePaths.count == 1)
     }
 
     @Test func unreadableFilesReportExplicitFailures() async throws {
@@ -69,10 +85,67 @@ struct DetailRegionSharpnessReadingTests {
         let reading = DetailRegionSharpnessReading(details: details)
 
         let preview = await reading.preview(request)
-        guard case .failure(let failure) = preview else {
-            Issue.record("Expected an explicit failure")
+        guard case .failure(let previewFailure) = preview else {
+            Issue.record("Expected an explicit preview failure")
             return
         }
-        #expect(failure == .cannotOpen || failure == .noUsablePreview)
+        #expect(previewFailure == .cannotOpen || previewFailure == .noUsablePreview)
+
+        let highResolution = await reading.highResolution(request)
+        guard case .failure(let fullFailure) = highResolution else {
+            Issue.record("Expected an explicit high-resolution failure")
+            return
+        }
+        #expect(fullFailure == .cannotOpen || fullFailure == .noUsablePreview)
+    }
+
+    @Test func highResolutionRejectsPreviewQualityFallbacksFromRAWAndStandaloneHIF() async throws {
+        let directory = try DetailTestDirectory()
+        defer { directory.remove() }
+        let gate = DetailReadGate()
+        await gate.configure(behaviour: .fail, holdNative: false, holdPreview: false)
+
+        let rawFile = try directory.image(name: "raw-fallback.arw", width: 1200, height: 800)
+        let heifFile = try directory.image(name: "hif-fallback.heic", width: 1200, height: 800)
+        let pipeline = DetailPipeline(
+            cache: directory.cache(),
+            reader: GatedDetailReader(
+                gate: gate,
+                substitutions: [
+                    DetailPreviewSubstitution(file: "raw-fallback.arw", width: 1200, height: 800),
+                    DetailPreviewSubstitution(file: "hif-fallback.heic", width: 1200, height: 800),
+                ],
+                failedRasterFiles: ["hif-fallback.heic"]),
+            sizes: StubDetailNativeSizeReader(size: CGSize(width: 4000, height: 3000)))
+        defer { Task { await pipeline.close() } }
+        let reading = DetailRegionSharpnessReading(details: pipeline)
+
+        // Failed native RAW render falls back to an embedded preview (.rawRenderFailed) for display,
+        // which highResolution must refuse to score.
+        let rawReq = RegionSharpnessRequest(
+            raw: try detailSource(rawFile), locationIdentity: "test")
+        guard case .success = await reading.preview(rawReq) else {
+            Issue.record("Expected embedded preview for detection")
+            return
+        }
+        guard case .failure(let rawFailure) = await reading.highResolution(rawReq) else {
+            Issue.record("Expected RAW preview fallback to be rejected for high-res scoring")
+            return
+        }
+        #expect(rawFailure == .noUsablePreview)
+
+        // Standalone HIF whose full raster decode fails falls back to embedded preview
+        // (.noHigherResolution, quality: .preview), which highResolution must also reject.
+        let heifReq = RegionSharpnessRequest(
+            heif: try detailSource(heifFile), locationIdentity: "test")
+        guard case .success = await reading.preview(heifReq) else {
+            Issue.record("Expected HIF embedded preview for detection")
+            return
+        }
+        guard case .failure(let heifFailure) = await reading.highResolution(heifReq) else {
+            Issue.record("Expected HIF preview fallback to be rejected for high-res scoring")
+            return
+        }
+        #expect(heifFailure == .noUsablePreview)
     }
 }

@@ -14,14 +14,17 @@ public struct SharpnessResultKey: Hashable, Sendable {
     public let photo: URL
     public let revision: ThumbnailRevision
     public let parametersVersion: Int
+    public let mode: SharpnessAnalysisMode
 
     public init(
-        folderSession: String, photo: URL, revision: ThumbnailRevision, parametersVersion: Int
+        folderSession: String, photo: URL, revision: ThumbnailRevision, parametersVersion: Int,
+        mode: SharpnessAnalysisMode = .regionsOnly
     ) {
         self.folderSession = folderSession
         self.photo = photo.standardizedFileURL
         self.revision = revision
         self.parametersVersion = parametersVersion
+        self.mode = mode
     }
 }
 

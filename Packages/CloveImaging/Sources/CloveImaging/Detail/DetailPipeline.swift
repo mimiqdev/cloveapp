@@ -187,6 +187,19 @@ public actor DetailPipeline {
         return result
     }
 
+    /// The one high-resolution acquisition shared by a photo's sharpness scoring regions.
+    /// Queued visible fit/zoom work takes precedence over this background route, and the
+    /// acquisition never evicts the viewer's held native 100% zoom buffer (#208, #383).
+    public func analysisImage(
+        for request: DetailRequest, consumer: UUID = UUID()
+    ) async throws -> DetailResult {
+        guard
+            let result = try await enqueue(
+                request, consumer: consumer, effort: .best, priority: .analysis)
+        else { preconditionFailure("An admitted analysis request must return a result") }
+        return result
+    }
+
     /// Embedded previews only. One-ahead RAW work is explicitly requested through screen().
     public func prefetch(_ requests: [DetailRequest]) async {
         await withTaskGroup(of: Void.self) { group in
@@ -351,6 +364,7 @@ public actor DetailPipeline {
                     let keepPeerConsumers = cache.nativeRetentionLimit > 1
                     for queued in queue
                     where jobs[queued]?.lane == .render
+                        && jobs[queued]?.priority != .analysis
                         && (!keepPeerConsumers || jobs[queued]?.consumer == consumer)
                     {
                         cancel(queued)
@@ -566,7 +580,13 @@ public actor DetailPipeline {
 
         var best: DetailImage? = usesRAW ? cache.screen(for: request) : nil
         var failures: [DetailFailure] = []
-        for step in best == nil ? DetailPreviewPlan.steps(for: request) : [] {
+        let skipPreviewForAnalysisJPEG =
+            job.priority == .analysis && job.effort == .best
+            && request.raw == nil && request.jpeg != nil && request.wantsNativeResolution
+        let previewSteps =
+            (best == nil && !skipPreviewForAnalysisJPEG)
+            ? DetailPreviewPlan.steps(for: request) : []
+        for step in previewSteps {
             guard isCurrent(step.source) else { return .unavailable(.sourceChanged) }
             let key = DetailCacheKey(
                 source: step.source, locationIdentity: request.locationIdentity,
@@ -614,7 +634,7 @@ public actor DetailPipeline {
                 source: fullCamera, locationIdentity: request.locationIdentity,
                 purpose: .fullRaster)
             if let held = cache.native(for: key) { return verified(.available(held)) }
-            cache.prepareForNativeDecode()
+            if job.priority != .analysis { cache.prepareForNativeDecode() }
             if job.cancellation.isCancelled { return .unavailable(.noUsablePreview) }
             let rasterInterval = Self.signposter.beginInterval(
                 "DetailFullRaster", id: Self.signposter.makeSignpostID())
@@ -624,7 +644,9 @@ public actor DetailPipeline {
                 let decoded = DetailImage(
                     image: pixels, source: fullCamera, quality: .raster,
                     hasRAW: true, fullResolutionSize: pixelSize(pixels))
-                return publish(decoded, job: job) { cache.storeNative(decoded, for: key) }
+                return publish(decoded, job: job) {
+                    if job.priority != .analysis { cache.storeNative(decoded, for: key) }
+                }
             }
             if job.cancellation.isCancelled { return .unavailable(.noUsablePreview) }
             cache.recordCameraFailure(fullCamera)
@@ -660,7 +682,7 @@ public actor DetailPipeline {
                 source: raw, locationIdentity: request.locationIdentity,
                 purpose: .nativeRAW)
             if let held = cache.native(for: key) { return verified(.available(held)) }
-            cache.prepareForNativeDecode()
+            if job.priority != .analysis { cache.prepareForNativeDecode() }
             if job.cancellation.isCancelled { return .unavailable(.noUsablePreview) }
             nativeRAWStarted()
             let nativeInterval = Self.signposter.beginInterval(
@@ -676,7 +698,7 @@ public actor DetailPipeline {
                 hasRAW: true, fullResolutionSize: renderedSize(pixels, known: fullSize, source: raw)
             )
             return publish(rendered, job: job) {
-                cache.storeNative(rendered, for: key)
+                if job.priority != .analysis { cache.storeNative(rendered, for: key) }
                 cache.store(nativeSize: .known(pixelSize(pixels)), for: raw)
             }
         }
@@ -689,20 +711,27 @@ public actor DetailPipeline {
                 source: jpeg, locationIdentity: request.locationIdentity,
                 purpose: .fullRaster)
             if let held = cache.native(for: key) { return verified(.available(held)) }
-            cache.prepareForNativeDecode()
+            if job.priority != .analysis { cache.prepareForNativeDecode() }
             if job.cancellation.isCancelled { return .unavailable(.noUsablePreview) }
             let rasterInterval = Self.signposter.beginInterval(
                 "DetailFullRaster", id: Self.signposter.makeSignpostID())
             let rasterOutcome = await reader.fullRaster(jpeg)
             Self.signposter.endInterval("DetailFullRaster", rasterInterval)
-            if case .image(let pixels) = rasterOutcome {
+            switch rasterOutcome {
+            case .image(let pixels):
                 var decoded = DetailImage(
                     image: pixels, source: jpeg, quality: .raster,
                     hasRAW: false, fullResolutionSize: fullSize ?? pixelSize(pixels))
                 if let fullSize, max(fullSize.width, fullSize.height) > CGFloat(decoded.longEdge) {
                     decoded = decoded.limited(by: .noHigherResolution)
                 }
-                return publish(decoded, job: job) { cache.storeNative(decoded, for: key) }
+                return publish(decoded, job: job) {
+                    if job.priority != .analysis { cache.storeNative(decoded, for: key) }
+                }
+            case .cannotOpen:
+                failures.append(.cannotOpen)
+            case .noUsablePreview:
+                failures.append(.noUsablePreview)
             }
         }
         return shown.map { verified(.available($0.limited(by: .noHigherResolution))) }
