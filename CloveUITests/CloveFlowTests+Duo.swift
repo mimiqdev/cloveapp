@@ -14,24 +14,25 @@ extension CloveFlowTests {
             app.windows.firstMatch.horizontalSizeClass == .compact, "Requires Closed pose")
         attachCoverScreenshot("duo-cover")
         app.clove("grid.group.burst-2678").tapWhenReady()
-        let af = app.clove("detail.region.af.0")
-        af.tapWhenReady()
+        app.clove("detail.region.af.0").expectVisible()
         let preview = app.clove("detail.preview")
+        preview.doubleTap()
         expectUI("Native zoom centers the AF region") {
             (preview.value as? String)?.contains("centred at 30%, 35%") == true
         }
         preview.doubleTap()
         app.clove("detail.filmstrip.group.fold").tapWhenReady()
         app.clove("detail.filmstrip.mmq02680").tapWhenReady()
-        app.clove("duo.capsule.rating").tapWhenReady()
-        app.clove("duo.capsule.stars").expectVisible()
-        attachCoverScreenshot("duo-cover-stars")
-        app.clove("duo.capsule.stars.clear").tapWhenReady()
         app.clove("duo.capsule.label").tapWhenReady()
         app.clove("duo.labels.green").expectVisible()
         attachCoverScreenshot("duo-cover-labels")
         app.clove("duo.labels.green").tapWhenReady()
         app.clove("duo.capsule.label").expectLabel("Label, Green")
+        app.clove("duo.capsule.rating").tapWhenReady()
+        app.clove("duo.capsule.stars").expectVisible()
+        attachCoverScreenshot("duo-cover-stars")
+        app.clove("duo.capsule.stars.3").tapWhenReady()
+        app.clove("detail.fileName").expectLabel("MMQ02682.ARW")
     }
 
     @MainActor

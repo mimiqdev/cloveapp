@@ -6,8 +6,8 @@ extension CloveFlowTests {
         let app = launchSample()
         defer { app.terminate() }
         app.openSampleFolder()
-        app.beginSelection()
-        app.clove("grid.photo.mmq02680").tapWhenReady()
+        app.clove("grid.photo.mmq02680").press(forDuration: 0.7)
+        app.clove("grid.batch.count").expectLabel("1 selected")
         app.clove("grid.photo.mmq02681").tapWhenReady()
         app.clove("grid.batch.count").expectLabel("2 selected")
         app.clove("grid.batch.actions").tapWhenReady()

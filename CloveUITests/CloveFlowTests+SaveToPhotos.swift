@@ -11,8 +11,11 @@ extension CloveFlowTests {
         app.clove("grid.photo.mmq02680").tapWhenReady()
         app.clove("grid.batch.actions").tapWhenReady()
         app.clove("grid.batch.saveToPhotos").tapWhenReady()
-        let confirm = app.alerts["Save 1 photo to Photos?"].buttons["clove.photos.confirm.save"]
-        confirm.tapWhenReady()
+        let alert = app.alerts["Save 1 photo to Photos?"]
+        alert.expectVisible()
+        let confirm = alert.buttons["clove.photos.confirm.save"].firstMatch
+        confirm.expectLabel("Save 1")
+        confirm.tap()
         app.clove("photos.toast").staticTexts["Saved 1 photo to Photos · 1 RAW skipped"]
             .expectVisible()
         app.clove("grid.batch.count").expectLabel("2 selected")

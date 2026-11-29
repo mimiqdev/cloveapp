@@ -6,8 +6,9 @@ extension CloveFlowTests {
         let app = launchSample(["CLOVE_TEST_LIBRARY_KEEP_TOAST": "1"])
         defer { app.terminate() }
         app.openSampleFolder()
-        app.beginSelection()
-        for stem in ["mmq02678", "mmq02679", "mmq02680"] {
+        app.clove("grid.group.burst-2678").press(forDuration: 0.7)
+        app.clove("grid.batch.count").expectLabel("1 selected")
+        for stem in ["mmq02679", "mmq02680"] {
             app.clove("grid.photo.\(stem)").tapWhenReady()
         }
         app.clove("grid.batch.actions").tapWhenReady()
