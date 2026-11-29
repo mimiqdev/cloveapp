@@ -112,13 +112,30 @@ extension CloveFlowTests {
         let lightSystemShot = XCUIScreen.main.screenshot().pngRepresentation
 
         XCUIDevice.shared.appearance = .dark
-        XCTAssertTrue(
-            wait(
+        var updated = wait(
+            NSPredicate { _, _ in
+                XCUIScreen.main.screenshot().pngRepresentation != lightSystemShot
+            },
+            systemRow,
+            timeout: 2)
+        if !updated {
+            // iOS 27 Simulator delivers XCUIDevice appearance changes to foreground apps on
+            // background/foreground reactivation rather than live in place.
+            XCUIDevice.shared.press(.home)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+            XCTAssertTrue(systemRow.waitForExistence(timeout: 5))
+            updated = wait(
                 NSPredicate { _, _ in
-                    XCUIScreen.main.screenshot().pngRepresentation != lightSystemShot
+                    systemRow.isHittable
+                        && XCUIScreen.main.screenshot().pngRepresentation != lightSystemShot
                 },
-                systemRow),
-            "System + Nord did not update UI when device switched from Light to Dark")
+                systemRow,
+                timeout: 10)
+        }
+        XCTAssertTrue(
+            updated, "System + Nord did not update UI when device switched from Light to Dark")
         XCTAssertTrue(systemRow.isSelected)
         XCTAssertTrue(nord.isSelected, "System appearance change fell back away from Nord")
 
@@ -550,16 +567,45 @@ extension CloveFlowTests {
             app.swipeUp()
         }
         XCTAssertTrue(toggle.exists, "Settings had no similar-groups switch")
-        // A SwiftUI row toggle only flips on its switch, which sits at the trailing edge; a tap
-        // in the middle of the row lands on the label.
+        setSettingsSwitch(toggle, to: on, description: "similar-groups")
+    }
+
+    @MainActor
+    func setSettingsSwitch(
+        _ toggle: XCUIElement,
+        to on: Bool,
+        description: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         let expected = on ? "1" : "0"
-        if switchValue(toggle) != expected {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            _ = wait(NSPredicate(format: "value == %@", expected), toggle, timeout: 3)
+        guard switchValue(toggle) != expected else { return }
+
+        // SwiftUI Form switches can expose an outer full-width Switch wrapping a trailing UISwitch
+        // child, and only tapping inside the pill flips the value. Try the inner switch center
+        // first (or element center for bare switch controls), then fallback trailing offsets.
+        let innerSwitch = toggle.switches.firstMatch
+        let offsets: [CGFloat] = [0.90, 0.87, 0.93]
+        for attempt in 0..<3 {
+            if attempt == 0, innerSwitch.exists, innerSwitch.isHittable {
+                innerSwitch.tap()
+            } else if attempt == 0, toggle.frame.width <= 80 {
+                toggle.tap()
+            } else {
+                let dx = offsets[attempt % offsets.count]
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)).tap()
+            }
+            if wait(NSPredicate(format: "value == %@", expected), toggle, timeout: 2)
+                || switchValue(toggle) == expected
+            {
+                return
+            }
         }
         XCTAssertEqual(
             switchValue(toggle), expected,
-            "The similar-groups switch did not turn \(on ? "on" : "off")")
+            "The \(description) switch did not turn \(on ? "on" : "off")",
+            file: file,
+            line: line)
     }
 
     @MainActor
@@ -641,14 +687,7 @@ extension CloveFlowTests {
     private func setMoveRejects(in app: XCUIApplication, on: Bool) {
         let toggle = scrollToSettingsControl("clove.settings.moveRejectsEnabled", in: app)
         XCTAssertTrue(toggle.exists, "Settings had no Move rejects switch")
-        let expected = on ? "1" : "0"
-        if switchValue(toggle) != expected {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            _ = wait(NSPredicate(format: "value == %@", expected), toggle, timeout: 3)
-        }
-        XCTAssertEqual(
-            switchValue(toggle), expected,
-            "The Move rejects switch did not turn \(on ? "on" : "off")")
+        setSettingsSwitch(toggle, to: on, description: "Move rejects")
     }
 
     @MainActor @objc
@@ -667,11 +706,7 @@ extension CloveFlowTests {
         for level in 1...4 {
             let toggle = app.switches["clove.settings.rating.\(level)"]
             XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-            if switchValue(toggle) == "1" {
-                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-                _ = wait(NSPredicate(format: "value == %@", "0"), toggle, timeout: 3)
-            }
-            XCTAssertEqual(switchValue(toggle), "0")
+            setSettingsSwitch(toggle, to: false, description: "rating \(level)")
         }
         let lastRating = app.switches["clove.settings.rating.5"]
         XCTAssertEqual(switchValue(lastRating), "1")

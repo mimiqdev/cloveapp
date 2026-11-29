@@ -911,10 +911,10 @@ final class CloveFlowTests: XCTestCase {
         centre.tap()
         XCTAssertTrue(wait(NSPredicate(format: "exists == true"), capsule))
         reject.tap()
-        XCTAssertTrue(waitForLabel("MMQ02682.ARW", fileName))
-        preview.swipeRight()
+        // Clearing an existing mark keeps focus on the current photo rather than advancing.
+        XCTAssertTrue(wait(NSPredicate(format: "exists == false"), glyph))
         XCTAssertEqual(preview.label, "MMQ02680.ARW")
-        XCTAssertFalse(glyph.exists)
+        XCTAssertEqual(fileName.label, "MMQ02680.ARW")
         XCTAssertEqual(try rejectGlyphPixels(in: preview), unmarkedCorner)
     }
 
