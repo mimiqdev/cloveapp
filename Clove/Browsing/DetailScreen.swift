@@ -46,6 +46,7 @@ struct DetailScreen: View {
 
     /// Transient high-regret Undo toast shown after `Reject N unmarked` or filter-hiding marks.
     @State private var undoToast: DetailUndoToast?
+    @State private var undoToastRevision: Int?
     @State private var toastContextPhoto: PhotoIdentity?
     @State private var toastContextExpandedGroup: GroupID?
 
@@ -185,6 +186,11 @@ struct DetailScreen: View {
             cancelAutoAdvance()
             dismissTransientToasts()
         }
+        .onChange(of: browsing.markUndoRevision) { _, newRevision in
+            if undoToast != nil, newRevision != undoToastRevision {
+                dismissUndoToast()
+            }
+        }
         .onChange(of: browsing.state.filter) { _, _ in
             cancelAutoAdvance()
             dismissTransientToasts()
@@ -313,6 +319,8 @@ struct DetailScreen: View {
             undo: { performUndo() },
             rotate: { direction, photo in
                 autoAdvance.cancel()
+                dismissUndoToast()
+                dismissCompareRotateToast()
                 browsing.rotatePhoto(photo.id, direction: direction)
             },
             backToGrid: { performBackToGrid() },
@@ -459,6 +467,7 @@ struct DetailScreen: View {
         dismissAllReviewedToast()
         dismissCompareRotateToast()
         let toast = DetailUndoToast(kind: kind)
+        undoToastRevision = browsing.markUndoRevision
         toastContextPhoto = browsing.state.currentPhoto
         toastContextExpandedGroup = browsing.expandedGroup
         withAnimation(CloveMotion.chrome(reduceMotion: reduceMotion)) {
@@ -467,6 +476,7 @@ struct DetailScreen: View {
     }
 
     private func dismissUndoToast() {
+        undoToastRevision = nil
         toastContextPhoto = nil
         toastContextExpandedGroup = nil
         guard undoToast != nil else { return }

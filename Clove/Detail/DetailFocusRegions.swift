@@ -148,6 +148,10 @@ struct DetailFocusRegionState {
     private var analysisUnavailable = false
     private(set) var displayOrientation = PhotoDisplayOrientation.identity
 
+    init(displayOrientation: PhotoDisplayOrientation = .identity) {
+        self.displayOrientation = displayOrientation
+    }
+
     mutating func setOrientation(_ orientation: PhotoDisplayOrientation) {
         displayOrientation = orientation
     }
@@ -267,12 +271,17 @@ struct DetailFocusRegionState {
         return resultIndicators
     }
 
-    mutating func begin(for photo: PhotoIdentity) {
+    mutating func begin(
+        for photo: PhotoIdentity, orientation: PhotoDisplayOrientation? = nil
+    ) {
         self.photo = photo
         autofocus = nil
         faces = nil
         isAnalyzing = true
         analysisUnavailable = false
+        if let orientation {
+            displayOrientation = orientation
+        }
     }
 
     mutating func receiveAutofocus(

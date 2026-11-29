@@ -1276,9 +1276,7 @@ private struct ComparePaneView: View {
             controller.focusAnalysisID = UUID()
             let orientation = currentDisplayOrientation
             controller.displayOrientation = orientation
-            var regionState = DetailFocusRegionState()
-            regionState.setOrientation(orientation)
-            controller.focusRegionState = regionState
+            controller.focusRegionState = DetailFocusRegionState(displayOrientation: orientation)
         }
         .onChange(of: currentDisplayOrientation, initial: true) { oldOrientation, newOrientation in
             let wasShowingSamePhoto = controller.loadedPhotoID == photoID
@@ -1967,11 +1965,13 @@ private struct ComparePaneView: View {
     private func loadFocusRegions(for targetID: PhotoIdentity) async {
         let analysisID = UUID()
         controller.focusAnalysisID = analysisID
+        let orientation = currentDisplayOrientation
+        controller.displayOrientation = orientation
         guard showsFocusRegions else {
-            controller.focusRegionState = DetailFocusRegionState()
+            controller.focusRegionState = DetailFocusRegionState(displayOrientation: orientation)
             return
         }
-        controller.focusRegionState.begin(for: targetID)
+        controller.focusRegionState.begin(for: targetID, orientation: orientation)
         guard let source = images as? DetailRegionSharpnessSource else {
             controller.focusRegionState.finish(nil, for: targetID)
             return

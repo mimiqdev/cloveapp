@@ -276,9 +276,8 @@ struct DetailMarkingView: View {
                 inspectedFocusRegionID = nil
                 pendingRestoredZoom = nil
                 focusAnalysisID = UUID()
-                var regionState = DetailFocusRegionState()
-                regionState.setOrientation(currentDisplayOrientation)
-                focusRegionState = regionState
+                focusRegionState = DetailFocusRegionState(
+                    displayOrientation: currentDisplayOrientation)
                 focusTracking.cancelPendingRecenter()
             }
             .onChange(
@@ -1996,7 +1995,7 @@ struct DetailMarkingView: View {
                         usesPhotoBacking: DetailFocusResultIndicators.coversPhotoPixels(
                             indicators: indicators,
                             scale: scale,
-                            imagePixels: shown.map { pixelSize($0) },
+                            imagePixels: shown.map { displayedPixelSize($0) },
                             viewSize: viewSize,
                             origin: CGPoint(x: 16, y: 62)),
                         language: language)
@@ -2014,7 +2013,7 @@ struct DetailMarkingView: View {
                         usesPhotoBacking: DetailFocusResultIndicators.coversPhotoPixels(
                             indicators: indicators,
                             scale: scale,
-                            imagePixels: shown.map { pixelSize($0) },
+                            imagePixels: shown.map { displayedPixelSize($0) },
                             viewSize: viewSize),
                         language: language)
                 }
@@ -2084,12 +2083,13 @@ struct DetailMarkingView: View {
     private func loadFocusRegions(for photo: GridPhoto) async {
         let analysisID = UUID()
         focusAnalysisID = analysisID
+        let orientation = browsing.displayOrientation(for: photo.id)
         guard browsing.showsFocusRegions else {
-            focusRegionState = DetailFocusRegionState()
+            focusRegionState = DetailFocusRegionState(displayOrientation: orientation)
             applyAsyncRecenterIfNeeded(for: photo.id, isFinalResult: true)
             return
         }
-        focusRegionState.begin(for: photo.id)
+        focusRegionState.begin(for: photo.id, orientation: orientation)
         guard let source = images as? DetailRegionSharpnessSource else {
             focusRegionState.finish(nil, for: photo.id)
             applyAsyncRecenterIfNeeded(for: photo.id, isFinalResult: true)
@@ -2644,7 +2644,7 @@ struct DetailMarkingView: View {
         guard focusTracking.isTracking || focusTracking.pendingRecenter != nil else { return }
         guard let snapshot, snapshot.scale > DetailFitScale.tolerance else { return }
         guard case .fullResolution(let targetAnchor, let size) = zoomMode else { return }
-        let imagePixels = shown.map { pixelSize($0) }
+        let imagePixels = shown.map { displayedPixelSize($0) }
         guard
             DetailFocusTrackingState.didManuallyPan(
                 snapshot: snapshot,

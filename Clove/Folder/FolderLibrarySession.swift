@@ -308,6 +308,7 @@ final class FolderLibrarySession: FolderLibrary {
     /// Ends the open folder and forgets its contents, once every earlier open finished.
     private func uninstallFolder() async {
         await endOpenFolder()
+        await MainActor.run { PhotoDisplayOrientation.clearCache() }
         folder = Self.noFolder
         store = FolderPhotos()
         publishedGroups = []
@@ -457,6 +458,7 @@ final class FolderLibrarySession: FolderLibrary {
                 store.setTime(photo.time, for: restored.identity)
                 store.setMarks(photo.marks, for: restored.identity)
                 store.setFilterMetadata(photo.metadata, for: restored.identity)
+                store.setEXIFOrientation(photo.exifOrientation, for: restored.identity)
             }
             movedRejectIdentities.remove(restored.identity)
         }
@@ -1818,6 +1820,7 @@ final class FolderLibrarySession: FolderLibrary {
             }
             sharpnessResults?.releaseMemory()
             await detailPipeline?.releaseCachedImages()
+            await MainActor.run { PhotoDisplayOrientation.clearCache() }
         }
         if event.contains(.critical) {
             isPausedForMemoryPressure = true

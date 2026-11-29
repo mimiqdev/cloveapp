@@ -236,7 +236,10 @@ final class BrowsingModel {
     }
 
     /// The latest marking action's optional detail return photo and before/after snapshots form one undo step.
-    private var markUndo: MarkUndoStep?
+    private var markUndo: MarkUndoStep? {
+        didSet { markUndoRevision += 1 }
+    }
+    private(set) var markUndoRevision = 0
     private(set) var lastMoveUndo: Result<RejectMoveUndoResult, any Error>?
 
     /// The copy for a mark whose write failed, and for marks a sidecar would not give up
@@ -1548,6 +1551,7 @@ final class BrowsingModel {
         // destination keeps the user on the old folder while C4 drains (G1 keeps the scope until
         // the work ends, but that is not something the user has to watch).
         if let lastViewed = state.currentPhoto { library.setEntryResumePhoto(lastViewed) }
+        PhotoDisplayOrientation.clearCache()
         compareSession = nil
         expandedGroup = nil
         groupingProgress = .idle
