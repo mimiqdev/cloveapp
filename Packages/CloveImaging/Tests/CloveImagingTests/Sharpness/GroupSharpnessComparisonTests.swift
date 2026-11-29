@@ -349,4 +349,75 @@ import Testing
         #expect(result.advisory(for: "b") == .soft)
         #expect(result.advisory(for: "c") == .neutral)
     }
+
+    @Test func nearEqualSubjectAreasUseStrictWeakOrderingAcrossPermutations() {
+        // Three areas within 1e-9 previously could cycle under epsilon tolerance (A ~ B, B ~ C,
+        // C > A). Strict exact comparison must always select the strictly largest area, and exact
+        // equal areas tie-break deterministically by ascending groupIndex.
+        let faces: [(groupIndex: Int, width: Double, eyeScore: Double, faceScore: Double)] = [
+            (0, 0.2, 50, 50),  // area = 0.04
+            (1, sqrt(0.04 + 0.6e-9), 150, 150),
+            (2, sqrt(0.04 + 1.2e-9), 300, 300),
+        ]
+        let peer = analysis(
+            faces: [
+                evidence(
+                    .face, groupIndex: 0,
+                    region: NormalizedRegion(x: 0.2, y: 0.2, width: 0.2, height: 0.2), score: 150),
+                evidence(
+                    .eye, groupIndex: 0,
+                    region: NormalizedRegion(x: 0.25, y: 0.25, width: 0.05, height: 0.05),
+                    score: 150),
+            ])
+
+        let permutations: [[Int]] = [
+            [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+        ]
+        for order in permutations {
+            let regions = order.flatMap { idx -> [RegionSharpnessEvidence] in
+                let spec = faces[idx]
+                return [
+                    evidence(
+                        .face, groupIndex: spec.groupIndex,
+                        region: NormalizedRegion(
+                            x: 0.2, y: 0.2, width: spec.width, height: spec.width),
+                        score: spec.faceScore),
+                    evidence(
+                        .eye, groupIndex: spec.groupIndex,
+                        region: NormalizedRegion(x: 0.25, y: 0.25, width: 0.05, height: 0.05),
+                        score: spec.eyeScore),
+                ]
+            }
+            let subject = analysis(faces: regions)
+            let compared = GroupSharpnessComparison.evaluate(
+                orderedPhotoIDs: ["subject", "peer"],
+                analyses: ["subject": subject, "peer": peer])
+            #expect(compared.advisory(for: "subject") == .best)
+            #expect(compared.advisory(for: "peer") == .soft)
+        }
+
+        // Exact equal area selects ascending groupIndex deterministically.
+        let equalAreaSubject = analysis(
+            faces: [
+                evidence(
+                    .face, groupIndex: 2,
+                    region: NormalizedRegion(x: 0.5, y: 0.2, width: 0.2, height: 0.2), score: 300),
+                evidence(
+                    .eye, groupIndex: 2,
+                    region: NormalizedRegion(x: 0.55, y: 0.25, width: 0.05, height: 0.05),
+                    score: 300),
+                evidence(
+                    .face, groupIndex: 0,
+                    region: NormalizedRegion(x: 0.1, y: 0.2, width: 0.2, height: 0.2), score: 60),
+                evidence(
+                    .eye, groupIndex: 0,
+                    region: NormalizedRegion(x: 0.15, y: 0.25, width: 0.05, height: 0.05),
+                    score: 60),
+            ])
+        let tieResult = GroupSharpnessComparison.evaluate(
+            orderedPhotoIDs: ["subject", "peer"],
+            analyses: ["subject": equalAreaSubject, "peer": peer])
+        #expect(tieResult.advisory(for: "subject") == .soft)
+        #expect(tieResult.advisory(for: "peer") == .best)
+    }
 }

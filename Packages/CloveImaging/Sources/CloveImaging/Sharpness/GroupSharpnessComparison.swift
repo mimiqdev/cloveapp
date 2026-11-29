@@ -246,7 +246,7 @@ public struct GroupSharpnessComparison<PhotoID: Hashable & Sendable>: Equatable,
             }
 
         let primary = summaries.max { lhs, rhs in
-            if abs(lhs.primaryArea - rhs.primaryArea) > 1e-9 {
+            if lhs.primaryArea != rhs.primaryArea {
                 return lhs.primaryArea < rhs.primaryArea
             }
             let lhsGroup = lhs.groupIndex ?? Int.max
@@ -285,7 +285,8 @@ public struct GroupSharpnessComparison<PhotoID: Hashable & Sendable>: Equatable,
     }
 
     private static func normalizedArea(_ region: NormalizedRegion) -> Double {
-        max(0, region.width) * max(0, region.height)
+        guard region.width.isFinite, region.height.isFinite else { return 0 }
+        return max(0, region.width) * max(0, region.height)
     }
 
     /// Ordering predicate returning true when `lhs` is strictly lower priority than `rhs`
@@ -306,7 +307,7 @@ public struct GroupSharpnessComparison<PhotoID: Hashable & Sendable>: Equatable,
     ) -> Bool {
         let lhsArea = normalizedArea(lhs.region)
         let rhsArea = normalizedArea(rhs.region)
-        if abs(lhsArea - rhsArea) > 1e-9 { return lhsArea < rhsArea }
+        if lhsArea != rhsArea { return lhsArea < rhsArea }
         let lhsGroup = lhs.groupIndex ?? Int.max
         let rhsGroup = rhs.groupIndex ?? Int.max
         if lhsGroup != rhsGroup { return lhsGroup > rhsGroup }
@@ -317,7 +318,7 @@ public struct GroupSharpnessComparison<PhotoID: Hashable & Sendable>: Equatable,
     }
 
     private static func positionPrecedes(_ lhs: NormalizedRegion, _ rhs: NormalizedRegion) -> Bool {
-        if abs(lhs.centerX - rhs.centerX) > 1e-9 { return lhs.centerX > rhs.centerX }
+        if lhs.centerX != rhs.centerX { return lhs.centerX > rhs.centerX }
         return lhs.centerY > rhs.centerY
     }
 }

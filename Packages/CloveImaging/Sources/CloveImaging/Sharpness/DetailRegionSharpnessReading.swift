@@ -63,7 +63,12 @@ public struct DetailRegionSharpnessReading: RegionSharpnessReading {
             guard case .available(let image) = result else {
                 return .failure(Self.failure(of: result))
             }
-            if wantsNativeResolution { return .success(image.image) }
+            if wantsNativeResolution {
+                guard Self.isUsableHighResolution(image) else {
+                    return .failure(.noUsablePreview)
+                }
+                return .success(image.image)
+            }
             return await withTaskExecutorPreference(ImageWorkExecutor.current) {
                 .success(Self.boundedForDetection(image.image))
             }
@@ -73,6 +78,18 @@ public struct DetailRegionSharpnessReading: RegionSharpnessReading {
             return .failure(.closed)
         } catch {
             return .failure(.noUsablePreview)
+        }
+    }
+
+    /// Rejects embedded-preview, screen-sized, or failed-RAW fallback results so relative
+    /// scoring never compares preview-quality pixels against native decodes (#383).
+    private static func isUsableHighResolution(_ image: DetailImage) -> Bool {
+        guard image.limitation != .rawRenderFailed else { return false }
+        switch image.quality {
+        case .nativeRAW, .raster:
+            return true
+        case .preview, .screenRAW:
+            return false
         }
     }
 

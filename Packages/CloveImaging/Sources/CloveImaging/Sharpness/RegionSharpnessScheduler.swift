@@ -206,20 +206,24 @@ public actor RegionSharpnessScheduler {
         mode: SharpnessAnalysisMode = .regionsOnly
     ) async -> [SharpnessResultKey: RegionSharpnessAnalysis] {
         guard !closed, !requests.isEmpty else { return [:] }
-        var found: [SharpnessResultKey: RegionSharpnessAnalysis] = [:]
+        let epoch = invalidationEpoch
+        var memoryHits: [(SharpnessResultKey, RegionSharpnessRequest, RegionSharpnessAnalysis)] = []
         var misses: [(SharpnessResultKey, RegionSharpnessRequest)] = []
         var seen: Set<SharpnessResultKey> = []
         for request in requests {
             let key = resultKey(for: request, mode: mode)
             guard seen.insert(key).inserted else { continue }
             if let cached = results.peekMemoryResult(for: key) {
-                found[key] = cached
+                memoryHits.append((key, request, cached))
             } else if results.hasDiskCache {
                 misses.append((key, request))
             }
         }
-        guard !misses.isEmpty else { return found }
-        let epoch = invalidationEpoch
+        guard !misses.isEmpty else {
+            var found: [SharpnessResultKey: RegionSharpnessAnalysis] = [:]
+            for (key, _, analysis) in memoryHits { found[key] = analysis }
+            return found
+        }
         let resultsStore = results
         let diskHits = await withTaskExecutorPreference(ImageWorkExecutor.current) {
             misses.compactMap {
@@ -230,7 +234,11 @@ public actor RegionSharpnessScheduler {
                 return (key, request, analysis)
             }
         }
-        guard !closed else { return found }
+        guard !closed else { return [:] }
+        var found: [SharpnessResultKey: RegionSharpnessAnalysis] = [:]
+        for (key, request, analysis) in memoryHits where !wasInvalidated(request, since: epoch) {
+            found[key] = analysis
+        }
         for (key, request, analysis) in diskHits where !wasInvalidated(request, since: epoch) {
             found[key] = analysis
         }
