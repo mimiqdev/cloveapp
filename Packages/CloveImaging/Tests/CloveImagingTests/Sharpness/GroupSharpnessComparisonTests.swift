@@ -422,22 +422,59 @@ import Testing
     }
 
     @Test func nanCoordinatesRankConsistentlyAfterFiniteValues() {
-        let validEyeA = evidence(
-            .eye, groupIndex: 0,
-            region: NormalizedRegion(x: .nan, y: 0.2, width: 0.05, height: 0.05), score: 250)
-        let validEyeB = evidence(
-            .eye, groupIndex: 0,
-            region: NormalizedRegion(x: 0.2, y: 0.2, width: 0.05, height: 0.05), score: 250)
-        // NaN width/height normalize to 0 area, while tied-score NaN centerX loses to finite centerX.
-        let subjectA = analysis(faces: [validEyeA, validEyeB])
-        let subjectB = analysis(faces: [validEyeB, validEyeA])
-        let peer = analysis(faces: [evidence(.eye, groupIndex: 0, score: 100)])
+        let peer = analysis(
+            faces: [
+                evidence(.face, groupIndex: 0, score: 120),
+                evidence(.eye, groupIndex: 0, score: 120),
+            ])
 
-        for subject in [subjectA, subjectB] {
+        // Distinct scores on NaN-dimension vs finite-dimension subjects prove finite regions win
+        // regardless of region ordering and score magnitude.
+        let lowNanEye = evidence(
+            .eye, groupIndex: 0,
+            region: NormalizedRegion(x: 0.2, y: 0.2, width: .nan, height: 0.05), score: 40)
+        let highFiniteEye = evidence(
+            .eye, groupIndex: 1,
+            region: NormalizedRegion(x: 0.2, y: 0.2, width: 0.05, height: 0.05), score: 250)
+        for ordered in [[lowNanEye, highFiniteEye], [highFiniteEye, lowNanEye]] {
             let result = GroupSharpnessComparison.evaluate(
-                orderedPhotoIDs: ["s", "p"], analyses: ["s": subject, "p": peer])
+                orderedPhotoIDs: ["s", "p"],
+                analyses: ["s": analysis(faces: ordered), "p": peer])
             #expect(result.advisory(for: "s") == .best)
             #expect(result.advisory(for: "p") == .soft)
         }
+
+        let highNanEye = evidence(
+            .eye, groupIndex: 0,
+            region: NormalizedRegion(x: 0.2, y: 0.2, width: .nan, height: 0.05), score: 400)
+        let lowFiniteEye = evidence(
+            .eye, groupIndex: 1,
+            region: NormalizedRegion(x: 0.2, y: 0.2, width: 0.05, height: 0.05), score: 40)
+        for ordered in [[highNanEye, lowFiniteEye], [lowFiniteEye, highNanEye]] {
+            let result = GroupSharpnessComparison.evaluate(
+                orderedPhotoIDs: ["s", "p"],
+                analyses: ["s": analysis(faces: ordered), "p": peer])
+            #expect(result.advisory(for: "s") == .soft)
+            #expect(result.advisory(for: "p") == .best)
+        }
+
+        // Strict weak ordering axioms for coordinate tie-breaking including NaN.
+        let nanRegion = NormalizedRegion(x: .nan, y: 0.5, width: 0.1, height: 0.1)
+        let leftRegion = NormalizedRegion(x: 0.1, y: 0.5, width: 0.1, height: 0.1)
+        let rightRegion = NormalizedRegion(x: 0.6, y: 0.5, width: 0.1, height: 0.1)
+        let regions = [nanRegion, leftRegion, rightRegion]
+        for a in regions {
+            #expect(!GroupSharpnessComparison<String>.positionPrecedes(a, a))
+            for b in regions {
+                if GroupSharpnessComparison<String>.positionPrecedes(a, b) {
+                    #expect(!GroupSharpnessComparison<String>.positionPrecedes(b, a))
+                }
+            }
+        }
+        // Precedence order: leftRegion > rightRegion > nanRegion (`precedes(worse, better)`).
+        #expect(GroupSharpnessComparison<String>.positionPrecedes(nanRegion, rightRegion))
+        #expect(GroupSharpnessComparison<String>.positionPrecedes(nanRegion, leftRegion))
+        #expect(GroupSharpnessComparison<String>.positionPrecedes(rightRegion, leftRegion))
+        #expect(!GroupSharpnessComparison<String>.positionPrecedes(leftRegion, nanRegion))
     }
 }

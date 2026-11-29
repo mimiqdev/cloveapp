@@ -86,17 +86,17 @@ public actor RegionSharpnessScheduler {
     private let baseAnalyzer: RegionSharpnessAnalyzer
     private let results: RegionSharpnessResultStore
 
-    /// Stage slot ownership identity: pairing the job key with its generation prevents an
-    /// invalidated generation draining an uncancellable read from sharing or releasing a
-    /// replacement job's stage slot.
+    /// Stage slot ownership identity: pairing the job key with a scheduler-wide monotonic `jobID`
+    /// prevents an invalidated job draining an uncancellable read from sharing or releasing a
+    /// replacement job's stage slot even after intervening settlements.
     private struct StageToken: Hashable, Sendable {
         let key: SharpnessResultKey
-        let generation: Int
+        let jobID: UInt64
     }
 
     private struct StageState {
         var limit: Int
-        /// Stage entries currently holding a slot. Counted by `(key, generation)` so a dropped job
+        /// Stage entries currently holding a slot. Counted by `(key, jobID)` so a dropped job
         /// draining its uncancellable read and a same-key replacement stay independently bounded.
         var activeTokens: Set<StageToken> = []
         var startedCount: Int = 0
@@ -119,6 +119,7 @@ public actor RegionSharpnessScheduler {
     /// One photo's unit of work. While queued this is only identifiers; the analysis task
     /// exists once `task` is set and parks at its first stage admission.
     private struct Job {
+        let id: UInt64
         let key: SharpnessResultKey
         let request: RegionSharpnessRequest
         var priority: SharpnessWorkPriority
@@ -135,10 +136,9 @@ public actor RegionSharpnessScheduler {
     private var jobs: [SharpnessResultKey: Job] = [:]
     private var nextSequence = 0
     private var waiterSequence = 0
-    /// The job generation of one key: bumped on every drop, so a task that was already
-    /// running for a dropped job can never settle or publish for the job that replaced it
-    /// (#216: never publish a result for another photo or folder session).
-    private var generations: [SharpnessResultKey: Int] = [:]
+    /// Monotonic job identifier assigned once per created ``Job`` and never reset on ``settle``,
+    /// so an older dropped task can never share an ID or publish for any later job (#216).
+    private var nextJobID: UInt64 = 0
     private var paused = false
     /// Parked-on-pause continuations keyed by job, so a cancelled job's park is resumed on
     /// invalidate/drop instead of leaking until resume (#216).
@@ -439,11 +439,9 @@ public actor RegionSharpnessScheduler {
             return
         }
         nextSequence += 1
-        // The job's generation is what lets an old dropped task be told apart from a newer
-        // same-key job: every submit and every drop retires the previous generation (#216).
-        generations[key] = (generations[key] ?? 0) + 1
+        nextJobID &+= 1
         jobs[key] = Job(
-            key: key, request: request, priority: priority, sequence: nextSequence)
+            id: nextJobID, key: key, request: request, priority: priority, sequence: nextSequence)
     }
 
     // MARK: - Navigation priorities
@@ -722,16 +720,16 @@ public actor RegionSharpnessScheduler {
     // MARK: - Stage admission (the analyzer's gate)
 
     private func isCurrent(_ token: StageToken) -> Bool {
-        jobs[token.key] != nil && (generations[token.key] ?? 0) == token.generation
+        jobs[token.key]?.id == token.jobID
     }
 
     /// Requests one stage slot for one job. Suspends while the scheduler is paused, the
     /// budget is full, or a higher-priority photo is waiting; throws when the job was
     /// cancelled, invalidated or closed while it waited.
     func requestStage(
-        _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey, generation: Int
+        _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey, jobID: UInt64
     ) async throws {
-        let token = StageToken(key: key, generation: generation)
+        let token = StageToken(key: key, jobID: jobID)
         var clearedResuming = false
         while paused, !closed, isCurrent(token) {
             try Task.checkCancellation()
@@ -835,9 +833,9 @@ public actor RegionSharpnessScheduler {
 
     /// Releases one stage slot and admits the best waiting photo.
     func releaseStage(
-        _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey, generation: Int
+        _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey, jobID: UInt64
     ) async {
-        let token = StageToken(key: key, generation: generation)
+        let token = StageToken(key: key, jobID: jobID)
         guard var state = stages[stage], state.activeTokens.remove(token) != nil else { return }
         state.finishedCount += 1
         if let start = state.starts.removeValue(forKey: token) {
@@ -922,31 +920,31 @@ public actor RegionSharpnessScheduler {
         guard var job = jobs[key], job.task == nil else { return }
         let analyzer = baseAnalyzer
         let request = job.request
-        let generation = generations[key] ?? 0
-        let gate = SchedulerStageGate(key: key, generation: generation, scheduler: self)
+        let jobID = job.id
+        let gate = SchedulerStageGate(key: key, jobID: jobID, scheduler: self)
         let owner = self
         let results = results
         // Background-only jobs record AF as well: a later interactive joiner may already
-        // be waiting when it lands. Only this generation may deliver to those joiners.
+        // be waiting when it lands. Only this job instance may deliver to those joiners.
         let forwarder: (@Sendable (RegionSharpnessPathResult) -> Void) = { result in
             Task {
-                await owner.deliverEarlyAutofocus(result, for: key, generation: generation)
+                await owner.deliverEarlyAutofocus(result, for: key, jobID: jobID)
             }
         }
         let task = Task.detached(priority: .utility) {
             await Self.run(
                 analyzer: analyzer, gatedBy: gate, request: request, owner: self, key: key,
-                generation: generation, results: results, onAutofocus: forwarder)
+                jobID: jobID, results: results, onAutofocus: forwarder)
         }
         job.task = task
         jobs[key] = job
     }
 
-    /// Forwards an early-AF callback only while its job's generation is still current.
+    /// Forwards an early-AF callback only while its job instance is still current.
     private func deliverEarlyAutofocus(
-        _ result: RegionSharpnessPathResult, for key: SharpnessResultKey, generation: Int
+        _ result: RegionSharpnessPathResult, for key: SharpnessResultKey, jobID: UInt64
     ) {
-        guard generations[key] == generation, var job = jobs[key] else { return }
+        guard var job = jobs[key], job.id == jobID else { return }
         job.autofocus = result
         let callbacks = job.autofocusWaiters
         job.autofocusWaiters.removeAll()
@@ -955,48 +953,45 @@ public actor RegionSharpnessScheduler {
     }
 
     /// One job's analysis, off the actor. Stage admission and settling hop back on, each
-    /// with the generation the analysis belongs to.
+    /// carrying the monotonic `jobID` the analysis belongs to.
     private static func run(
         analyzer: RegionSharpnessAnalyzer, gatedBy gate: SchedulerStageGate,
         request: RegionSharpnessRequest, owner: RegionSharpnessScheduler,
-        key: SharpnessResultKey, generation: Int, results: RegionSharpnessResultStore,
+        key: SharpnessResultKey, jobID: UInt64, results: RegionSharpnessResultStore,
         onAutofocus: (@Sendable (RegionSharpnessPathResult) -> Void)?
     ) async {
         let analysis = try? await analyzer.gated(by: gate).analyzeGated(
             request, mode: key.mode, onAutofocus: onAutofocus)
         if let analysis, results.hasDiskCache,
             let record = await owner.recordToPersist(
-                key: key, generation: generation, analysis: analysis)
+                key: key, jobID: jobID, analysis: analysis)
         {
             await withTaskExecutorPreference(ImageWorkExecutor.current) {
                 results.storeOnDisk(record)
             }
         }
-        await owner.settle(key: key, generation: generation, analysis: analysis)
+        await owner.settle(key: key, jobID: jobID, analysis: analysis)
     }
 
     /// Returns the record to persist to disk if the job is still current and its outcome is
     /// durable; returns nil for dropped jobs or `staleSource`/contention failures.
     private func recordToPersist(
-        key: SharpnessResultKey, generation: Int, analysis: RegionSharpnessAnalysis
+        key: SharpnessResultKey, jobID: UInt64, analysis: RegionSharpnessAnalysis
     ) -> RegionSharpnessRecord? {
-        guard !closed, generations[key] == generation, let job = jobs[key],
+        guard !closed, let job = jobs[key], job.id == jobID,
             RegionSharpnessResultStore.shouldStore(analysis)
         else { return nil }
         return RegionSharpnessRecord(key: key, request: job.request, analysis: analysis)
     }
 
     /// Publishes one finished analysis to waiters and the store, or clears a cancelled one.
-    /// An old generation settles into nothing: its job was dropped and possibly replaced, so
-    /// the newer job owns the key's answer (#216).
+    /// A dropped or stale job settles into nothing (#216).
     private func settle(
-        key: SharpnessResultKey, generation: Int, analysis: RegionSharpnessAnalysis?
+        key: SharpnessResultKey, jobID: UInt64, analysis: RegionSharpnessAnalysis?
     ) {
-        guard generations[key] == generation else { return }
-        guard let job = jobs.removeValue(forKey: key) else {
+        guard jobs[key]?.id == jobID, let job = jobs.removeValue(forKey: key) else {
             return  // dropped while running: nothing to publish
         }
-        generations.removeValue(forKey: key)
         if let analysis {
             results.storeInMemory(
                 RegionSharpnessRecord(key: key, request: job.request, analysis: analysis))
@@ -1021,8 +1016,6 @@ public actor RegionSharpnessScheduler {
             }
             return
         }
-        // Any later same-key job is a new generation; this drop retires the old one.
-        generations[key] = (generations[key] ?? 0) + 1
         resumePausedWaiters(of: key)
         job.task?.cancel()
         for waiter in job.waiters { waiter.resume(returning: nil) }
@@ -1078,19 +1071,19 @@ public actor RegionSharpnessScheduler {
     }
 }
 
-/// The per-job ``RegionSharpnessStageGate``: a token carrying the job's key and generation
+/// The per-job ``RegionSharpnessStageGate``: a token carrying the job's key and monotonic ID
 /// into the scheduler's stage admission.
 private struct SchedulerStageGate: RegionSharpnessStageGate {
     let key: SharpnessResultKey
-    let generation: Int
+    let jobID: UInt64
     let scheduler: RegionSharpnessScheduler
 
     func enter(_ stage: SharpnessAnalysisStage) async throws {
-        try await scheduler.requestStage(stage, of: key, generation: generation)
+        try await scheduler.requestStage(stage, of: key, jobID: jobID)
     }
 
     func exit(_ stage: SharpnessAnalysisStage) async {
-        await scheduler.releaseStage(stage, of: key, generation: generation)
+        await scheduler.releaseStage(stage, of: key, jobID: jobID)
     }
 }
 

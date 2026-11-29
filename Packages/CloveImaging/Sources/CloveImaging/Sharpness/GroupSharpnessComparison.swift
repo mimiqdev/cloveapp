@@ -317,7 +317,7 @@ public struct GroupSharpnessComparison<PhotoID: Hashable & Sendable>: Equatable,
         return positionPrecedes(lhs.region, rhs.region)
     }
 
-    private static func positionPrecedes(_ lhs: NormalizedRegion, _ rhs: NormalizedRegion) -> Bool {
+    static func positionPrecedes(_ lhs: NormalizedRegion, _ rhs: NormalizedRegion) -> Bool {
         if coordinateLoses(lhs.centerX, to: rhs.centerX) { return true }
         if coordinateLoses(rhs.centerX, to: lhs.centerX) { return false }
         return coordinateLoses(lhs.centerY, to: rhs.centerY)

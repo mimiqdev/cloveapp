@@ -79,6 +79,17 @@ final class GatedSharpnessReader: RegionSharpnessReading, @unchecked Sendable {
             return next != nil
         }
 
+        func releaseLast(_ kind: Kind) -> Bool {
+            let last = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                guard var waiters = state.waiters[kind], !waiters.isEmpty else { return nil }
+                let popped = waiters.removeLast()
+                state.waiters[kind] = waiters
+                return popped
+            }
+            last?.resume()
+            return last != nil
+        }
+
         func waitIfHeld(_ kind: Kind) async {
             guard state.withLock({ $0.held.contains(kind) }) else { return }
             await withCheckedContinuation { continuation in
@@ -896,35 +907,46 @@ private func until(
             metadataWorkers: 2,
             detectionWorkers: 2)
 
-        // Generation 1 enters `.faceDetection` (slot 1 of 2) and blocks in an uncancellable preview.
-        let oldSame = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
+        // Job 1 enters `.faceDetection` (slot 1 of 2) and blocks in an uncancellable preview.
+        let job1 = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
         try await reader.reads.waitUntilParked(.preview)
 
-        // Invalidating drops generation 1 while it still holds slot 1, then immediately starts
-        // generation 2 for the exact same key (slot 2 of 2).
+        // Invalidating drops job 1 while it still holds slot 1, then immediately starts job 2 for
+        // the exact same key (slot 2 of 2).
         await scheduler.invalidate(sources: [URL(fileURLWithPath: "/tmp/folder/same.arw")])
-        #expect(await oldSame.value == nil)
-        let newSame = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
+        #expect(await job1.value == nil)
+        let job2 = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
         try await reader.reads.waitUntilParked(.preview)
 
-        // Both overlapping generations must occupy the 2 `.faceDetection` slots independently, so
-        // a third photo queues rather than exceeding the budget or sharing generation 1's token.
+        // Settle job 2 while job 1 remains parked, invalidate job 2's cached result, then start
+        // job 3 for the same key. Job 3 must receive a distinct monotonic job ID rather than
+        // colliding with job 1's still-occupied stage token.
+        #expect(reader.reads.releaseLast(.preview))
+        _ = try #require(await job2.value)
+        #expect(await scheduler.snapshot().stages[.faceDetection]?.active == 1)
+
+        await scheduler.invalidate(sources: [URL(fileURLWithPath: "/tmp/folder/same.arw")])
+        let job3 = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
+        try await reader.reads.waitUntilParked(.preview)
+
+        // Job 1 and job 3 must occupy the 2 `.faceDetection` slots independently, so `third` queues
+        // rather than exceeding the budget or sharing job 1's stage token.
         let third = Task { await scheduler.analyzeCurrent(photoRequest("third", revision: 1)) }
-        try await until("third photo queues while old and replacement occupy both slots") {
+        try await until("third photo queues while job 1 and job 3 occupy both slots") {
             let stage = await scheduler.snapshot().stages[.faceDetection]
             return stage?.active == 2 && stage?.queued == 1
         }
         #expect(reader.previewCounts["third.arw"] == nil)
 
-        // Releasing only generation 1 frees its own slot for `third`, leaving generation 2 still
-        // holding its own slot in `reader.preview`.
+        // Releasing only job 1 frees its own slot for `third`, leaving job 3 still holding its own
+        // slot in `reader.preview`.
         #expect(reader.reads.releaseNext(.preview))
         try await reader.reads.waitUntilParked(.preview)
         #expect(reader.previewCounts["third.arw"] == 1)
         #expect(await scheduler.snapshot().stages[.faceDetection]?.active == 2)
 
         reader.reads.release(.preview)
-        #expect(await newSame.value != nil)
+        #expect(await job3.value != nil)
         #expect(await third.value != nil)
         #expect(reader.peakPreview <= 2)
         await scheduler.close()
