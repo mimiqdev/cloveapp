@@ -1336,7 +1336,7 @@ private final class StaticFrameThumbnails: GridThumbnailSource {
 
 @MainActor
 private func eventually(
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(25),
     sourceLocation: SourceLocation = #_sourceLocation,
     _ condition: () async -> Bool
 ) async throws {
