@@ -571,26 +571,24 @@ extension CloveFlowTests {
         let settingsButton = app.buttons["Settings"]
         let settingsScreen = element(in: app, "clove.settings")
         let hittable = NSPredicate(format: "exists == true && isHittable == true")
+        let gone = NSPredicate(format: "exists == false")
 
-        for attempt in 0..<2 {
+        for _ in 0..<2 {
             if settingsScreen.exists { return }
             XCTAssertTrue(
                 wait(hittable, more, timeout: 10),
                 "Grid More button did not become hittable")
             more.tap()
 
-            if wait(hittable, settingsButton, timeout: 10) {
+            if wait(hittable, settingsButton, timeout: 5) {
                 settingsButton.tap()
-            } else {
-                XCTAssertTrue(
-                    settingsButton.waitForExistence(timeout: 5), "More menu had no Settings item")
-                settingsButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if settingsScreen.waitForExistence(timeout: 15) { return }
             }
 
-            if settingsScreen.waitForExistence(timeout: 15) { return }
             if settingsButton.exists {
-                settingsButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                if settingsScreen.waitForExistence(timeout: 15) { return }
+                // Tap outside the native menu so retry starts from a closed-menu state.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.6)).tap()
+                _ = wait(gone, settingsButton, timeout: 5)
             }
         }
 
