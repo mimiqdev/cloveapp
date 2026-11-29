@@ -1557,6 +1557,13 @@ final class FolderLibrarySession: FolderLibrary {
         guard groups != publishedGroups else { return }
         publishedGroups = groups
         publish(.groups(groups))
+        if let preparationCoordinator {
+            let groupedSets: [[ScannedPhotoSet]] = groups.compactMap { group in
+                let sets = group.members.compactMap { store.scannedSet(for: $0) }
+                return sets.count >= 2 ? sets : nil
+            }
+            preparationCoordinator.submitSimilarGroups(groupedSets)
+        }
     }
 
     /// Runs one grid request inside the session that holds the folder's scope.

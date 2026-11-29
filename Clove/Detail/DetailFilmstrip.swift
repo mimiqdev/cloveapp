@@ -1,4 +1,5 @@
 import CloveCore
+import CloveImaging
 import SwiftUI
 import UIKit
 
@@ -55,6 +56,10 @@ struct DetailFilmstrip: View {
             verticalTrackPadding: 2,
             groupStackPeek: 4
         )
+
+        var groupSharpnessBadgeSize: GroupSharpnessBadge.Size {
+            thumbnailWidth <= 48 ? .compact : .standard
+        }
     }
 
     static let thumbnailSpacing: CGFloat = FilmstripCurrentPhotoMarker.thumbnailSpacing
@@ -66,6 +71,7 @@ struct DetailFilmstrip: View {
     let metrics: Metrics
     let gridPickerDismissToken: Int
     let gridPickerPresentTrigger: Int
+    let groupSharpnessAdvisories: [PhotoIdentity: GroupSharpnessAdvisory]
     let openPhoto: (PhotoIdentity) -> Void
     let selectGroupPhoto: (PhotoIdentity) -> Void
     let expandGroup: (GroupID) -> Void
@@ -127,6 +133,7 @@ struct DetailFilmstrip: View {
         metrics: Metrics = .standard,
         gridPickerDismissToken: Int = 0,
         gridPickerPresentTrigger: Int = 0,
+        groupSharpnessAdvisories: [PhotoIdentity: GroupSharpnessAdvisory] = [:],
         openPhoto: @escaping (PhotoIdentity) -> Void,
         selectGroupPhoto: @escaping (PhotoIdentity) -> Void,
         expandGroup: @escaping (GroupID) -> Void,
@@ -139,6 +146,7 @@ struct DetailFilmstrip: View {
         self.metrics = metrics
         self.gridPickerDismissToken = gridPickerDismissToken
         self.gridPickerPresentTrigger = gridPickerPresentTrigger
+        self.groupSharpnessAdvisories = groupSharpnessAdvisories
         self.openPhoto = openPhoto
         self.selectGroupPhoto = selectGroupPhoto
         self.expandGroup = expandGroup
@@ -375,6 +383,7 @@ struct DetailFilmstrip: View {
                                     frame(
                                         photo,
                                         scaleX: groupMemberScaleX,
+                                        groupSharpnessAdvisory: groupSharpnessAdvisories[photo.id],
                                         suppressTap: {
                                             expandedGroup == nil
                                                 || isTrackingVerticalGroupDrag
@@ -841,10 +850,21 @@ struct DetailFilmstrip: View {
     private func frame(
         _ photo: GridPhoto,
         scaleX: CGFloat,
+        groupSharpnessAdvisory: GroupSharpnessAdvisory? = nil,
         suppressTap: @escaping () -> Bool,
         tap: @escaping () -> Void
     ) -> some View {
         let cellID = GridCellItem.ID.photo(photo.id)
+        let advisoryTooltip = DetailPhotoFrame.advisoryText(
+            for: groupSharpnessAdvisory,
+            isRejected: photo.marks.isRejected,
+            language: language
+        )
+        let accessibilitySummary = DetailPhotoFrame.accessibilityValue(
+            for: photo.marks,
+            advisory: groupSharpnessAdvisory,
+            language: language
+        )
         return Button {
             guard !suppressTap() else { return }
             tap()
@@ -855,14 +875,21 @@ struct DetailFilmstrip: View {
                 isCurrent: photo.id == current
             ) {
                 DetailPhotoFrame(
-                    photo: photo, isCurrent: photo.id == current, thumbnails: thumbnails,
-                    side: metrics.thumbnailWidth, height: metrics.thumbnailHeight
+                    photo: photo,
+                    isCurrent: photo.id == current,
+                    thumbnails: thumbnails,
+                    side: metrics.thumbnailWidth,
+                    height: metrics.thumbnailHeight,
+                    groupSharpnessAdvisory: groupSharpnessAdvisory,
+                    groupSharpnessBadgeSize: metrics.groupSharpnessBadgeSize
                 )
             }
             .scaleEffect(x: scaleX, y: 1, anchor: .center)
         }
         .buttonStyle(.plain)
+        .help(Text(advisoryTooltip ?? ""))
         .id(cellID)
+        .accessibilityValue(accessibilitySummary)
         .accessibilityAddTraits(photo.id == current ? [.isSelected] : [])
         .accessibilityIdentifier("clove.detail.filmstrip.\(photo.id.stem.lowercased())")
     }

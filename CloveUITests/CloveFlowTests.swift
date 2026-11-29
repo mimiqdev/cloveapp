@@ -8,6 +8,44 @@ final class CloveFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testGroupFocusFilmstripSharpnessAdvisories() {
+        let app = launchSample(["CLOVE_TEST_LIBRARY_GROUP_STATE": "unmarked"])
+        defer { app.terminate() }
+        app.openSampleFolder()
+        app.clove("grid.photo.mmq02695").tapWhenReady()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            app.clove("detail.gridToggle").tapWhenReady()
+        }
+        let name = app.clove("detail.fileName")
+        name.expectLabel("MMQ02695.ARW")
+        let stack = app.clove("detail.filmstrip.group.burst-2696")
+        expectUI("Timeline stack has no advisory") { stack.value as? String == "Unmarked" }
+        stack.tapWhenReady()
+        name.expectLabel("MMQ02696.ARW")
+        XCTAssertEqual(stack.value as? String, "Unmarked")
+        stack.tapWhenReady()
+        let best = app.clove("detail.filmstrip.mmq02696")
+        let soft = app.clove("detail.filmstrip.mmq02698")
+        let softer = "Unmarked · Softer in group"
+        let sharper = "Unmarked · Sharper in group"
+        expectUI("Sharper member receives its advisory") { best.value as? String == sharper }
+        XCTAssertEqual(app.clove("detail.filmstrip.mmq02697").value as? String, "Unmarked")
+        expectUI("Softer member receives its advisory") { soft.value as? String == softer }
+        let reject = app.clove("detail.capsule.reject")
+        soft.tapWhenReady()
+        name.expectLabel("MMQ02698.ARW")
+        reject.tapWhenReady()
+        expectUI("Reject hides the member advisory") { soft.value as? String == "Rejected" }
+        XCTAssertEqual(best.value as? String, sharper)
+        soft.tapWhenReady()
+        name.expectLabel("MMQ02698.ARW")
+        reject.tapWhenReady()
+        expectUI("Unmark restores the member advisory") { soft.value as? String == softer }
+        app.clove("detail.filmstrip.group.fold").tapWhenReady()
+        expectUI("Fold returns to the timeline stack") { stack.value as? String == "Unmarked" }
+    }
+
+    @MainActor
     func testSwipeRatingExpandsStackAndFinishesGroup() {
         let app = launchSample(["CLOVE_TEST_LIBRARY_GROUP_STATE": "unmarked"])
         defer { app.terminate() }

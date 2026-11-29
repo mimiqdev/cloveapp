@@ -388,9 +388,139 @@ extension PipelineDetailImages: DetailRegionSharpnessSource {
         }
     }
 
+    func groupSharpnessEvents() async -> AsyncStream<SharpnessSchedulerEvent> {
+        await regionScheduler.events()
+    }
+
+    func prepareGroupSharpness(
+        members: [PhotoIdentity],
+        current: PhotoIdentity?
+    ) async -> DetailGroupSharpnessPreparation {
+        var uniqueMembers: [PhotoIdentity] = []
+        var seen: Set<PhotoIdentity> = []
+        uniqueMembers.reserveCapacity(members.count)
+        for identity in members where seen.insert(identity).inserted {
+            uniqueMembers.append(identity)
+        }
+        guard uniqueMembers.count >= 2 else {
+            await regionScheduler.prioritizeGroup(members: [], current: nil, mode: .scored)
+            return .empty
+        }
+        await onUserActivity?()
+
+        var memberSources: [(PhotoIdentity, PhotoSources)] = []
+        memberSources.reserveCapacity(uniqueMembers.count)
+        var currentIncludedInMembers = false
+        for identity in uniqueMembers {
+            guard let photoSources = sources(for: identity) else { continue }
+            memberSources.append((identity, photoSources))
+            if identity == current {
+                currentIncludedInMembers = true
+            }
+        }
+        guard memberSources.count >= 2 else {
+            await regionScheduler.prioritizeGroup(members: [], current: nil, mode: .scored)
+            return .empty
+        }
+        let fallbackCurrentSources: (PhotoIdentity, PhotoSources)? =
+            if let current, !currentIncludedInMembers, let photoSources = sources(for: current) {
+                (current, photoSources)
+            } else {
+                nil
+            }
+
+        let preparationBox = GroupSharpnessPreparationBox()
+        await admitted.prefetch {
+            [
+                regionScheduler, regionRequestTracker, memberSources, current,
+                fallbackCurrentSources, preparationBox
+            ] in
+            let preparation = await Self.resolveAndPrepareGroupSharpness(
+                memberSources: memberSources,
+                current: current,
+                fallbackCurrentSources: fallbackCurrentSources,
+                regionScheduler: regionScheduler,
+                regionRequestTracker: regionRequestTracker
+            )
+            preparationBox.storage.withLock { $0 = preparation }
+        }
+        return preparationBox.storage.withLock { $0 } ?? .empty
+    }
+
+    private nonisolated static func resolveAndPrepareGroupSharpness(
+        memberSources: [(PhotoIdentity, PhotoSources)],
+        current: PhotoIdentity?,
+        fallbackCurrentSources: (PhotoIdentity, PhotoSources)?,
+        regionScheduler: RegionSharpnessScheduler,
+        regionRequestTracker: KnownRegionRequestTracker
+    ) async -> DetailGroupSharpnessPreparation {
+        guard !Task.isCancelled else { return .empty }
+
+        var memberPairs: [(PhotoIdentity, RegionSharpnessRequest)] = []
+        memberPairs.reserveCapacity(memberSources.count)
+        var currentRequest: RegionSharpnessRequest?
+        for (identity, photoSources) in memberSources {
+            guard !Task.isCancelled else { return .empty }
+            guard let request = photoSources.regionRequest() else { continue }
+            memberPairs.append((identity, request))
+            if identity == current {
+                currentRequest = request
+            }
+        }
+        if currentRequest == nil, let fallbackCurrentSources, !Task.isCancelled {
+            currentRequest = fallbackCurrentSources.1.regionRequest()
+        }
+
+        guard memberPairs.count >= 2 else {
+            await regionScheduler.prioritizeGroup(members: [], current: nil, mode: .scored)
+            return .empty
+        }
+
+        var keyToPhotoID: [SharpnessResultKey: PhotoIdentity] = [:]
+        var urlsByPhotoID: [PhotoIdentity: Set<URL>] = [:]
+        var requests: [RegionSharpnessRequest] = []
+        requests.reserveCapacity(memberPairs.count)
+        for (identity, request) in memberPairs {
+            let key = regionScheduler.resultKey(for: request, mode: .scored)
+            if keyToPhotoID[key] == nil {
+                keyToPhotoID[key] = identity
+                requests.append(request)
+            }
+            urlsByPhotoID[identity] = Set(request.fileURLs)
+        }
+
+        let invalidated = await regionRequestTracker.update(with: memberPairs)
+        for urls in invalidated {
+            await regionScheduler.invalidate(sources: urls)
+        }
+        guard !Task.isCancelled else { return .empty }
+
+        await regionScheduler.prioritizeGroup(
+            members: requests, current: currentRequest, mode: .scored)
+        guard !Task.isCancelled else { return .empty }
+
+        let cachedByKey = await regionScheduler.cachedAnalyses(for: requests, mode: .scored)
+        var analyses: [PhotoIdentity: RegionSharpnessAnalysis] = [:]
+        for (key, analysis) in cachedByKey {
+            if let photoID = keyToPhotoID[key] {
+                analyses[photoID] = analysis
+            }
+        }
+        return DetailGroupSharpnessPreparation(
+            analyses: analyses,
+            keyToPhotoID: keyToPhotoID,
+            urlsByPhotoID: urlsByPhotoID,
+            expectsSchedulerUpdates: true
+        )
+    }
+
     func closeRegionAnalysis() async {
         await regionScheduler.close()
     }
+}
+
+private final class GroupSharpnessPreparationBox: Sendable {
+    let storage = Mutex<DetailGroupSharpnessPreparation?>(nil)
 }
 
 private actor KnownRegionRequestTracker {
