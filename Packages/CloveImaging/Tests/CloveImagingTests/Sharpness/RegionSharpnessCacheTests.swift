@@ -43,6 +43,7 @@ struct RegionSharpnessCacheTests {
         private struct Counts {
             var properties = 0
             var preview = 0
+            var highResolution = 0
         }
 
         private let lock = Mutex(Counts())
@@ -51,6 +52,8 @@ struct RegionSharpnessCacheTests {
         ])
         var previewResult: Result<CGImage, RegionImageFailure> = .success(
             SharpnessScene.flat(width: 64, height: 48))
+        var highResolutionResult: Result<CGImage, RegionImageFailure> = .success(
+            SharpnessScene.checkerboard(width: 128, height: 128, cell: 4))
 
         func properties(of url: URL) async -> ImageProperties? {
             lock.withLock { $0.properties += 1 }
@@ -64,8 +67,18 @@ struct RegionSharpnessCacheTests {
             return previewResult
         }
 
+        func highResolution(
+            _ request: RegionSharpnessRequest
+        ) async -> Result<CGImage, RegionImageFailure> {
+            lock.withLock { $0.highResolution += 1 }
+            return highResolutionResult
+        }
+
         var totalCalls: Int {
-            lock.withLock { $0.properties + $0.preview }
+            lock.withLock { $0.properties + $0.preview + $0.highResolution }
+        }
+        var highResolutionCalls: Int {
+            lock.withLock { $0.highResolution }
         }
     }
 
@@ -617,5 +630,56 @@ struct RegionSharpnessCacheTests {
         _ = await scheduler3.analyzeCurrent(makeRequest("photo.ARW", session: "open-3"))
         #expect(reader3.totalCalls > 0)
         await scheduler3.close()
+    }
+
+    @Test func regionsOnlyAndScoredPersistIndependentlyOnDisk() async throws {
+        let dir = try TempCacheDirectory()
+        defer { dir.remove() }
+
+        let reader1 = CountingReader()
+        let detector1 = CountingFaceDetector()
+        let cache1 = try dir.makeCache()
+        let scheduler1 = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(reader: reader1, faces: detector1),
+            results: RegionSharpnessResultStore(capacity: 16, disk: cache1),
+            parametersVersion: 2)
+
+        let req1 = makeRequest("dual.ARW", session: "open-1")
+        // Presentation-only runs first and caches regions without scores.
+        let presentation = try #require(await scheduler1.analyzeCurrent(req1, mode: .regionsOnly))
+        #expect(reader1.highResolutionCalls == 0)
+        if case .regions(let afRegions) = presentation.autofocus {
+            #expect(afRegions.first?.score == nil)
+        } else {
+            Issue.record("Expected AF region")
+        }
+
+        // Scored request for the same photo must NOT hit the scoreless presentation entry.
+        let scored = try #require(await scheduler1.analyzeCurrent(req1, mode: .scored))
+        #expect(reader1.highResolutionCalls == 1)
+        if case .regions(let afScored) = scored.autofocus {
+            #expect(afScored.first?.score != nil)
+        } else {
+            Issue.record("Expected scored AF region")
+        }
+        await scheduler1.close()
+
+        // Reopen in a fresh session: both modes hit disk independently with zero work.
+        let reader2 = CountingReader()
+        let detector2 = CountingFaceDetector()
+        let cache2 = try dir.makeCache()
+        let scheduler2 = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(reader: reader2, faces: detector2),
+            results: RegionSharpnessResultStore(capacity: 16, disk: cache2),
+            parametersVersion: 2)
+        let req2 = makeRequest("dual.ARW", session: "open-2")
+        let warmPresentation = try #require(
+            await scheduler2.analyzeCurrent(req2, mode: .regionsOnly))
+        let warmScored = try #require(await scheduler2.analyzeCurrent(req2, mode: .scored))
+        #expect(warmPresentation == presentation)
+        #expect(warmScored == scored)
+        #expect(reader2.totalCalls == 0)
+        #expect(detector2.callCount == 0)
+        await scheduler2.close()
     }
 }

@@ -1,5 +1,15 @@
 import Foundation
 
+/// Depth of analysis requested for a photo (#281, #383).
+public enum SharpnessAnalysisMode: String, Codable, Hashable, Sendable {
+    /// Locates camera-AF and Vision face/eye regions from metadata and the bounded preview
+    /// without acquiring high-resolution pixels or computing Tenengrad scores.
+    case regionsOnly
+    /// Locates regions and computes Tenengrad sharpness scores over one shared
+    /// high-resolution pixel acquisition.
+    case scored
+}
+
 /// One bounded stage of a sharpness analysis. A scheduler admits each stage separately, so
 /// heavy work keeps its own budget and priorities are reconsidered between a photo's stages
 /// (#216).
@@ -10,6 +20,10 @@ public enum SharpnessAnalysisStage: String, CaseIterable, Hashable, Sendable {
     case metadataRead
     /// One Vision face and eye localization over the photo's preview.
     case faceDetection
+    /// The single high-resolution pixel acquisition every scorable region shares (#383).
+    case pixelAcquisition
+    /// Local Tenengrad sharpness scoring across located AF, face, and eye regions (#383).
+    case regionScoring
 }
 
 /// Per-stage admission for ``RegionSharpnessAnalyzer``. The analyzer calls ``enter(_:)``

@@ -363,4 +363,58 @@ struct DetailSchedulingTests {
         #expect(await gate.previewPaths.count == 4)
         await pipeline.close()
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func analysisImageDoesNotEvictHeldVisibleNativeBufferAndYieldsToVisible() async throws {
+        let gate = DetailReadGate()
+        await gate.configure(behaviour: .synthetic, holdNative: true, holdPreview: false)
+        let cache = DetailCache()
+        let previews = [
+            "sony-ilce-7s.ARW", "canon-eos-r6.CR3", "nikon-d500.NEF", "fujifilm-x-s10.RAF",
+        ].map { DetailPreviewSubstitution(file: $0, width: 1200, height: 800) }
+        let pipeline = DetailPipeline(
+            cache: cache, previewWorkers: 1, queueLimit: 16,
+            reader: GatedDetailReader(gate: gate, substitutions: previews),
+            sizes: StubDetailNativeSizeReader(size: nil))
+
+        let visibleReq = try rawRequest(
+            DetailFixtures.file("sony-ilce-7s.ARW"), native: true, location: "visible-photo")
+        let analysisReq = try rawRequest(
+            DetailFixtures.file("nikon-d500.NEF"), native: true, location: "analysis-photo")
+        let queuedVisibleReq = try rawRequest(
+            DetailFixtures.file("canon-eos-r6.CR3"), native: true, location: "next-visible")
+
+        // 1. Visible 100% zoom populates the sole native cache slot.
+        let firstTask = Task { try await pipeline.image(for: visibleReq) }
+        #expect(try await gate.nextNativeEntry() == "sony-ilce-7s.ARW")
+        try await letEntriesFinish(gate, natives: 1)
+        _ = try availableDetail(try await firstTask.value)
+        #expect(cache.holdsNativeImage)
+        #expect(cache.heldNativeCount == 1)
+        let visibleKey = DetailCacheKey(
+            source: visibleReq.raw!, locationIdentity: visibleReq.locationIdentity,
+            purpose: .nativeRAW)
+        #expect(cache.native(for: visibleKey) != nil)
+
+        // 2. Background analysisImage runs while visible work queues ahead of it.
+        let analysisTask = Task { try await pipeline.analysisImage(for: analysisReq) }
+        #expect(try await gate.nextNativeEntry() == "nikon-d500.NEF")
+
+        // Queue a visible render while analysis is active; visible is not blocked and analysis is
+        // not dropped by enqueue.
+        let secondVisibleTask = Task { try await pipeline.image(for: queuedVisibleReq) }
+        try await eventually { await pipeline.queuedCount == 1 }
+
+        // Release analysis, then verify it did NOT overwrite or evict the held visible native
+        // buffer before secondVisible runs.
+        await gate.release()
+        _ = try availableDetail(try await analysisTask.value)
+        #expect(cache.heldNativeCount == 1)
+        #expect(cache.native(for: visibleKey) != nil)
+
+        #expect(try await gate.nextNativeEntry() == "canon-eos-r6.CR3")
+        try await letEntriesFinish(gate, natives: 3)
+        _ = try availableDetail(try await secondVisibleTask.value)
+        await pipeline.close()
+    }
 }

@@ -11,10 +11,13 @@ private final class RecordingReader: RegionSharpnessReading, @unchecked Sendable
     private struct Counts {
         var propertiesCalls: [URL] = []
         var previewCalls = 0
+        var highResolutionCalls = 0
     }
     var propertiesAnswer: ImageProperties?
     var previewImage: CGImage?
     var previewFailure: RegionImageFailure?
+    var highResolutionImage: CGImage?
+    var highResolutionFailure: RegionImageFailure?
 
     func properties(of url: URL) async -> ImageProperties? {
         lock.withLock { $0.propertiesCalls.append(url) }
@@ -27,8 +30,17 @@ private final class RecordingReader: RegionSharpnessReading, @unchecked Sendable
         return .failure(previewFailure ?? .noUsablePreview)
     }
 
+    func highResolution(
+        _ request: RegionSharpnessRequest
+    ) async -> Result<CGImage, RegionImageFailure> {
+        lock.withLock { _ = $0.highResolutionCalls += 1 }
+        if let highResolutionImage { return .success(highResolutionImage) }
+        return .failure(highResolutionFailure ?? .noUsablePreview)
+    }
+
     var propertyReadCount: Int { lock.withLock { $0.propertiesCalls.count } }
     var previewReadCount: Int { lock.withLock { $0.previewCalls } }
+    var highResolutionReadCount: Int { lock.withLock { $0.highResolutionCalls } }
 }
 
 private struct StubFaceDetector: FaceRegionDetecting {
@@ -362,5 +374,194 @@ private func afInfoProperties(_ values: [Any]) -> ImageProperties {
         #expect(analysis.timings.faceDetection != nil)
         #expect(analysis.timings.pixelAcquisition == nil)
         #expect(analysis.timings.regionScoring == nil)
+    }
+
+    @Test func scoredAnalysisUsesSingleAcquisitionAcrossAllAFAndFaceEyeRegions() async throws {
+        let sharp = SharpnessScene.checkerboard(width: 256, height: 256, cell: 4)
+        let blurred = SharpnessScene.blurred(sharp, radius: 4.0)
+
+        let sharpReader = RecordingReader()
+        sharpReader.propertiesAnswer = afInfoProperties([0.1, 0.1, 0.2, 0.2, "f"])
+        sharpReader.previewImage = previewImage
+        sharpReader.highResolutionImage = sharp
+        let detected = face(NormalizedRegion(x: 0.35, y: 0.35, width: 0.4, height: 0.4))
+        let sharpAnalyzer = RegionSharpnessAnalyzer(
+            reader: sharpReader, faces: StubFaceDetector(outcome: .faces([detected])))
+
+        let sharpAnalysis = await sharpAnalyzer.analyze(try request(), mode: .scored)
+        #expect(sharpReader.highResolutionReadCount == 1)
+        #expect(sharpAnalysis.acquisitionFailure == nil)
+        #expect(sharpAnalysis.timings.pixelAcquisition != nil)
+        #expect(sharpAnalysis.timings.regionScoring != nil)
+
+        guard case .regions(let sharpAF) = sharpAnalysis.autofocus,
+            case .regions(let sharpFaces) = sharpAnalysis.faces
+        else {
+            Issue.record("Expected scored AF and face/eye regions")
+            return
+        }
+        #expect(sharpAF.count == 1)
+        #expect(sharpFaces.count == 3)
+        let sharpAFScore = try #require(sharpAF[0].score)
+        #expect(sharpAF[0].unavailableBecause == nil)
+        for item in sharpFaces {
+            #expect(item.score != nil)
+            #expect(item.unavailableBecause == nil)
+        }
+
+        // Blurred copy scores strictly lower on the same regions.
+        let blurredReader = RecordingReader()
+        blurredReader.propertiesAnswer = afInfoProperties([0.1, 0.1, 0.2, 0.2, "f"])
+        blurredReader.previewImage = previewImage
+        blurredReader.highResolutionImage = blurred
+        let blurredAnalyzer = RegionSharpnessAnalyzer(
+            reader: blurredReader, faces: StubFaceDetector(outcome: .faces([detected])))
+        let blurredAnalysis = await blurredAnalyzer.analyze(try request(), mode: .scored)
+        guard case .regions(let blurredAF) = blurredAnalysis.autofocus,
+            case .regions(let blurredFaces) = blurredAnalysis.faces
+        else {
+            Issue.record("Expected scored AF and face/eye regions for blurred image")
+            return
+        }
+        let blurredAFScore = try #require(blurredAF[0].score)
+        #expect(sharpAFScore.tenengradMeanSquare > blurredAFScore.tenengradMeanSquare * 1.5)
+        for index in sharpFaces.indices {
+            let s = try #require(sharpFaces[index].score)
+            let b = try #require(blurredFaces[index].score)
+            #expect(s.tenengradMeanSquare > b.tenengradMeanSquare * 1.5)
+        }
+    }
+
+    @Test func scoredAnalysisPreservesEarlyAFDeliveryBeforeDetectionAndScoring() async throws {
+        let detector = GatedDetector()
+        let reader = RecordingReader()
+        reader.propertiesAnswer = afInfoProperties([0.2, 0.2, 0.1, 0.1, "f"])
+        reader.previewImage = previewImage
+        reader.highResolutionImage = SharpnessScene.checkerboard(width: 256, height: 256, cell: 4)
+        let analyzer = RegionSharpnessAnalyzer(reader: reader, faces: detector)
+
+        let delivered = Mutex<RegionSharpnessPathResult?>(nil)
+        let targetRequest = try request()
+        let task = Task {
+            await analyzer.analyze(targetRequest, mode: .scored) { early in
+                delivered.withLock { $0 = early }
+            }
+        }
+
+        await detector.waitUntilParked()
+        let early = try #require(delivered.withLock { $0 })
+        #expect(reader.highResolutionReadCount == 0, "early AF fires before pixel acquisition")
+        guard case .regions(let earlyRegions) = early else {
+            Issue.record("Expected early AF region")
+            detector.release()
+            _ = await task.value
+            return
+        }
+        #expect(earlyRegions.first?.score == nil)
+        #expect(earlyRegions.first?.unavailableBecause == nil)
+
+        detector.release()
+        let analysis = await task.value
+        guard case .regions(let finalRegions) = analysis.autofocus else {
+            Issue.record("Expected scored AF region after full analysis")
+            return
+        }
+        #expect(finalRegions.first?.score != nil)
+        #expect(reader.highResolutionReadCount == 1)
+    }
+
+    @Test func scoredAnalysisSkipsAcquisitionWhenZeroScorableRegionsExist() async throws {
+        let reader = RecordingReader()
+        reader.propertiesAnswer = ImageProperties(["{TIFF}": ["Make": "SONY"]])
+        reader.previewImage = previewImage
+        reader.highResolutionImage = SharpnessScene.checkerboard(width: 128, height: 128, cell: 4)
+        let emptyAnalyzer = RegionSharpnessAnalyzer(
+            reader: reader, faces: StubFaceDetector(outcome: .faces([])))
+
+        let emptyAnalysis = await emptyAnalyzer.analyze(try request(), mode: .scored)
+        #expect(reader.highResolutionReadCount == 0)
+        #expect(emptyAnalysis.timings.pixelAcquisition == nil)
+        #expect(emptyAnalysis.timings.regionScoring == nil)
+
+        // Only tiny / outside regions -> nothing scorable, skips pixel acquisition.
+        let tinyFace = DetectedFaceRegion(
+            face: NormalizedRegion(x: 0.5, y: 0.5, width: 0.002, height: 0.002),
+            leftEye: nil, rightEye: nil)
+        let outsideFace = DetectedFaceRegion(
+            face: NormalizedRegion(x: 1.4, y: 0.5, width: 0.2, height: 0.2),
+            leftEye: nil, rightEye: nil)
+        let nonScorableAnalyzer = RegionSharpnessAnalyzer(
+            reader: reader, faces: StubFaceDetector(outcome: .faces([tinyFace, outsideFace])))
+        let nonScorableAnalysis = await nonScorableAnalyzer.analyze(try request(), mode: .scored)
+        #expect(reader.highResolutionReadCount == 0)
+        guard case .regions(let regions) = nonScorableAnalysis.faces else {
+            Issue.record("Expected regions with explicit unavailability")
+            return
+        }
+        #expect(regions.map(\.unavailableBecause) == [.regionTooSmall, .regionOutsideImage])
+    }
+
+    @Test func scoredAnalysisMapsPixelUnavailableStaleSourceAndSmallPixelRegions() async throws {
+        // Unavailable pixels.
+        let missingReader = RecordingReader()
+        missingReader.propertiesAnswer = afInfoProperties([0.2, 0.2, 0.2, 0.2, "f"])
+        missingReader.previewImage = previewImage
+        missingReader.highResolutionFailure = .noUsablePreview
+        let missingAnalyzer = RegionSharpnessAnalyzer(
+            reader: missingReader,
+            faces: StubFaceDetector(
+                outcome: .faces([face(NormalizedRegion(x: 0.4, y: 0.4, width: 0.2, height: 0.2))])))
+        let missingAnalysis = await missingAnalyzer.analyze(try request(), mode: .scored)
+        #expect(missingAnalysis.acquisitionFailure == .noUsablePreview)
+        guard case .regions(let missingAF) = missingAnalysis.autofocus,
+            case .regions(let missingFaces) = missingAnalysis.faces
+        else {
+            Issue.record("Expected located regions carrying pixelsUnavailable")
+            return
+        }
+        #expect(
+            missingAF.allSatisfy { $0.score == nil && $0.unavailableBecause == .pixelsUnavailable })
+        #expect(
+            missingFaces.allSatisfy {
+                $0.score == nil && $0.unavailableBecause == .pixelsUnavailable
+            })
+
+        // Stale source maps through to every region (including tiny normalized boxes).
+        let staleReader = RecordingReader()
+        staleReader.propertiesAnswer = afInfoProperties([0.2, 0.2, 0.2, 0.2, "f"])
+        staleReader.previewImage = previewImage
+        staleReader.highResolutionFailure = .staleSource
+        let tinyFace = DetectedFaceRegion(
+            face: NormalizedRegion(x: 0.5, y: 0.5, width: 0.002, height: 0.002),
+            leftEye: nil, rightEye: nil)
+        let staleAnalyzer = RegionSharpnessAnalyzer(
+            reader: staleReader,
+            faces: StubFaceDetector(outcome: .faces([tinyFace])))
+        let staleAnalysis = await staleAnalyzer.analyze(try request(), mode: .scored)
+        #expect(staleAnalysis.acquisitionFailure == .staleSource)
+        guard case .regions(let staleAF) = staleAnalysis.autofocus,
+            case .regions(let staleFaces) = staleAnalysis.faces
+        else {
+            Issue.record("Expected regions carrying staleSource")
+            return
+        }
+        #expect(staleAF.allSatisfy { $0.unavailableBecause == .staleSource })
+        #expect(staleFaces.allSatisfy { $0.unavailableBecause == .staleSource })
+
+        // Pixel-level regionTooSmall when normalized size >= 0.003 but decoded pixels < 3 px.
+        let smallImageReader = RecordingReader()
+        smallImageReader.propertiesAnswer = afInfoProperties([0.2, 0.2, 0.02, 0.02, "f"])
+        smallImageReader.previewImage = previewImage
+        smallImageReader.highResolutionImage = SharpnessScene.checkerboard(
+            width: 32, height: 32, cell: 2)
+        let smallAnalyzer = RegionSharpnessAnalyzer(
+            reader: smallImageReader, faces: StubFaceDetector(outcome: .faces([])))
+        let smallAnalysis = await smallAnalyzer.analyze(try request(), mode: .scored)
+        guard case .regions(let smallAF) = smallAnalysis.autofocus else {
+            Issue.record("Expected AF region")
+            return
+        }
+        #expect(smallAF[0].score == nil)
+        #expect(smallAF[0].unavailableBecause == .regionTooSmall)
     }
 }

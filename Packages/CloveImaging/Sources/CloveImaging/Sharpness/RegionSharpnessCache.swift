@@ -15,10 +15,11 @@ struct RegionSharpnessDiskKey: Hashable, Encodable {
     let modificationTimeBitPattern: UInt64
     let parametersVersion: Int
     let payloadVersion: Int
+    let mode: SharpnessAnalysisMode
 
     init(
         photo: URL, revision: ThumbnailRevision, parametersVersion: Int,
-        payloadVersion: Int
+        payloadVersion: Int, mode: SharpnessAnalysisMode
     ) {
         self.path = photo.standardizedFileURL.path
         self.size = revision.size
@@ -26,10 +27,11 @@ struct RegionSharpnessDiskKey: Hashable, Encodable {
         self.modificationTimeBitPattern = revision.modificationTime.timeIntervalSince1970.bitPattern
         self.parametersVersion = parametersVersion
         self.payloadVersion = payloadVersion
+        self.mode = mode
     }
 
     enum CodingKeys: String, CodingKey {
-        case path, size, modificationTime, parametersVersion, payloadVersion
+        case path, size, modificationTime, parametersVersion, payloadVersion, mode
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -39,6 +41,7 @@ struct RegionSharpnessDiskKey: Hashable, Encodable {
         try values.encode(modificationTimeBitPattern, forKey: .modificationTime)
         try values.encode(parametersVersion, forKey: .parametersVersion)
         try values.encode(payloadVersion, forKey: .payloadVersion)
+        try values.encode(mode, forKey: .mode)
     }
 
     /// SHA-256 hex filename so the file system sees no long or nested paths.
@@ -64,6 +67,7 @@ struct RegionSharpnessPayload: Codable, Sendable {
     let size: Int64
     let modificationTimeBitPattern: UInt64
     let parametersVersion: Int
+    let mode: SharpnessAnalysisMode
     let analysis: RegionSharpnessAnalysis
 }
 
@@ -134,19 +138,21 @@ public final class RegionSharpnessCache: Sendable {
         evict(state.withLock { selectEvictions(&$0) })
     }
 
-    /// Reads the cached analysis matching `(key.photo, key.revision, key.parametersVersion)`,
-    /// ignoring `key.folderSession`.
+    /// Reads the cached analysis matching `(key.photo, key.revision, key.parametersVersion,
+    /// key.mode)`, ignoring `key.folderSession`.
     public func analysis(for key: SharpnessResultKey) -> RegionSharpnessAnalysis? {
         analysis(
-            photo: key.photo, revision: key.revision, parametersVersion: key.parametersVersion)
+            photo: key.photo, revision: key.revision, parametersVersion: key.parametersVersion,
+            mode: key.mode)
     }
 
-    /// Reads the cached analysis for a standardized photo URL, revision, and parameters version.
+    /// Reads the cached analysis for a standardized photo URL, revision, parameters version, and mode.
     public func analysis(
-        photo: URL, revision: ThumbnailRevision, parametersVersion: Int
+        photo: URL, revision: ThumbnailRevision, parametersVersion: Int,
+        mode: SharpnessAnalysisMode = .regionsOnly
     ) -> RegionSharpnessAnalysis? {
         let diskKey = diskKey(
-            photo: photo, revision: revision, parametersVersion: parametersVersion)
+            photo: photo, revision: revision, parametersVersion: parametersVersion, mode: mode)
         let digest = diskKey.digest
         guard let entry = state.withLock({ $0.disk[digest] }), !entry.evicting else { return nil }
         let url = file(digest)
@@ -164,6 +170,7 @@ public final class RegionSharpnessCache: Sendable {
                 payload.size == diskKey.size,
                 payload.modificationTimeBitPattern == diskKey.modificationTimeBitPattern,
                 payload.parametersVersion == diskKey.parametersVersion,
+                payload.mode == diskKey.mode,
                 Self.isPersistable(payload.analysis)
             else { throw CocoaError(.fileReadCorruptFile) }
             touch(digest)
@@ -180,13 +187,14 @@ public final class RegionSharpnessCache: Sendable {
         try store(record.analysis, for: record.key)
     }
 
-    /// Persists one finished analysis for `(key.photo, key.revision, key.parametersVersion)`,
-    /// ignoring `key.folderSession`.
+    /// Persists one finished analysis for `(key.photo, key.revision, key.parametersVersion,
+    /// key.mode)`, ignoring `key.folderSession`.
     public func store(_ analysis: RegionSharpnessAnalysis, for key: SharpnessResultKey) throws {
         guard Self.isPersistable(analysis) else { return }
         guard configuration.diskBytes > 0 else { return }
         let diskKey = diskKey(
-            photo: key.photo, revision: key.revision, parametersVersion: key.parametersVersion)
+            photo: key.photo, revision: key.revision, parametersVersion: key.parametersVersion,
+            mode: key.mode)
         let digest = diskKey.digest
         let payload = RegionSharpnessPayload(
             payloadVersion: configuration.payloadVersion,
@@ -194,6 +202,7 @@ public final class RegionSharpnessCache: Sendable {
             size: diskKey.size,
             modificationTimeBitPattern: diskKey.modificationTimeBitPattern,
             parametersVersion: diskKey.parametersVersion,
+            mode: diskKey.mode,
             analysis: analysis)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -216,11 +225,12 @@ public final class RegionSharpnessCache: Sendable {
         evict(evictions)
     }
 
-    /// Removes the cached sharpness file for one exact `(photo, revision, parametersVersion)`
+    /// Removes the cached sharpness file for one exact `(photo, revision, parametersVersion, mode)`
     /// identity, if present on disk.
     public func remove(for key: SharpnessResultKey) {
         let diskKey = diskKey(
-            photo: key.photo, revision: key.revision, parametersVersion: key.parametersVersion)
+            photo: key.photo, revision: key.revision, parametersVersion: key.parametersVersion,
+            mode: key.mode)
         let digest = diskKey.digest
         guard let entry = state.withLock({ $0.disk[digest] }), !entry.evicting else { return }
         removeFile(digest, entry)
@@ -273,11 +283,11 @@ public final class RegionSharpnessCache: Sendable {
     var diskEntryCount: Int { state.withLock { $0.disk.count } }
 
     private func diskKey(
-        photo: URL, revision: ThumbnailRevision, parametersVersion: Int
+        photo: URL, revision: ThumbnailRevision, parametersVersion: Int, mode: SharpnessAnalysisMode
     ) -> RegionSharpnessDiskKey {
         RegionSharpnessDiskKey(
             photo: photo, revision: revision, parametersVersion: parametersVersion,
-            payloadVersion: configuration.payloadVersion)
+            payloadVersion: configuration.payloadVersion, mode: mode)
     }
 
     private func file(_ digest: String) -> URL {

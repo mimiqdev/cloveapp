@@ -133,28 +133,39 @@ public actor RegionSharpnessScheduler {
     /// Parked-on-pause continuations keyed by job, so a cancelled job's park is resumed on
     /// invalidate/drop instead of leaking until resume (#216).
     private var pausedWaiters: [SharpnessResultKey: [CheckedContinuation<Void, Never>]] = [:]
+    /// Keys whose paused continuations were resumed by ``resume()`` and are still re-entering
+    /// stage admission; prevents lower-priority woken tasks from stealing free stage slots before
+    /// higher-priority resuming tasks arrive.
+    private var resumingKeys: Set<SharpnessResultKey> = []
     private var closed = false
     private var invalidationEpoch: UInt64 = 0
+    private var groupFocusEpoch: UInt64 = 0
     private var latestInvalidationEpoch: [URL: UInt64] = [:]
     private var eventContinuations: [UUID: AsyncStream<SharpnessSchedulerEvent>.Continuation] = [:]
 
     // MARK: - Lifecycle
 
     /// - Parameters:
-    ///   - analyzer: the engine whose stages this scheduler admits. Its reader and detector are
-    ///     shared; each job runs through a copy gated by this scheduler.
+    ///   - analyzer: the engine whose stages this scheduler admits. Its reader, detector, and
+    ///     scorer are shared; each job runs through a copy gated by this scheduler.
     ///   - metadataWorkers: the ImageIO metadata and focusmeta read budget.
     ///   - detectionWorkers: the face/eye localization budget (the issue's starting value: 1).
+    ///   - acquisitionWorkers: the shared high-resolution acquisition budget (default: 1).
+    ///   - scoringWorkers: the local Tenengrad scoring budget (default: 2).
     ///   - results: the compact result store shared by interactive and background requests.
     ///   - parametersVersion: the detector/localization version baked into every result key.
     public init(
         analyzer: RegionSharpnessAnalyzer,
         metadataWorkers: Int = 2,
         detectionWorkers: Int = 1,
+        acquisitionWorkers: Int = 1,
+        scoringWorkers: Int = 2,
         results: RegionSharpnessResultStore = RegionSharpnessResultStore(capacity: 512),
         parametersVersion: Int = 2
     ) {
-        precondition(metadataWorkers >= 1 && detectionWorkers >= 1)
+        precondition(
+            metadataWorkers >= 1 && detectionWorkers >= 1
+                && acquisitionWorkers >= 1 && scoringWorkers >= 1)
         self.baseAnalyzer = analyzer
         self.results = results
         self.parametersVersion = parametersVersion
@@ -164,6 +175,8 @@ public actor RegionSharpnessScheduler {
                 switch stage {
                 case .metadataRead: metadataWorkers
                 case .faceDetection: detectionWorkers
+                case .pixelAcquisition: acquisitionWorkers
+                case .regionScoring: scoringWorkers
                 }
             configured[stage] = StageState(limit: limit)
         }
@@ -189,14 +202,15 @@ public actor RegionSharpnessScheduler {
     /// Reads revision-valid cached analyses (memory then disk) for the supplied requests without
     /// altering memory LRU order or scheduling new analysis work.
     public func cachedAnalyses(
-        for requests: [RegionSharpnessRequest]
+        for requests: [RegionSharpnessRequest],
+        mode: SharpnessAnalysisMode = .regionsOnly
     ) async -> [SharpnessResultKey: RegionSharpnessAnalysis] {
         guard !closed, !requests.isEmpty else { return [:] }
         var found: [SharpnessResultKey: RegionSharpnessAnalysis] = [:]
         var misses: [(SharpnessResultKey, RegionSharpnessRequest)] = []
         var seen: Set<SharpnessResultKey> = []
         for request in requests {
-            let key = resultKey(for: request)
+            let key = resultKey(for: request, mode: mode)
             guard seen.insert(key).inserted else { continue }
             if let cached = results.peekMemoryResult(for: key) {
                 found[key] = cached
@@ -228,18 +242,21 @@ public actor RegionSharpnessScheduler {
     /// Queues photos for background analysis. Requests already running or already cached (in
     /// memory or on disk) are not queued again; an interactive priority is never lowered by a
     /// background submit (#216, #239).
-    public func submit(_ requests: [RegionSharpnessRequest], priority: SharpnessWorkPriority) async
-    {
+    public func submit(
+        _ requests: [RegionSharpnessRequest],
+        priority: SharpnessWorkPriority,
+        mode: SharpnessAnalysisMode = .regionsOnly
+    ) async {
         guard !closed else { return }
         guard results.hasDiskCache else {
-            for request in requests { submit(request, priority: priority) }
+            for request in requests { submit(request, priority: priority, mode: mode) }
             pump()
             return
         }
         var pendingDiskChecks: [RegionSharpnessRequest] = []
         var seenKeys: Set<SharpnessResultKey> = []
         for request in requests {
-            let key = resultKey(for: request)
+            let key = resultKey(for: request, mode: mode)
             guard seenKeys.insert(key).inserted else { continue }
             if results.memoryResult(for: key) != nil { continue }
             if var existing = jobs[key] {
@@ -260,39 +277,71 @@ public actor RegionSharpnessScheduler {
         let version = parametersVersion
         let loaded = await withTaskExecutorPreference(ImageWorkExecutor.current) {
             pendingDiskChecks.map { request -> (RegionSharpnessRequest, RegionSharpnessAnalysis?) in
-                let key = Self.resultKey(for: request, parametersVersion: version)
+                let key = Self.resultKey(for: request, parametersVersion: version, mode: mode)
                 return (request, resultsStore.diskAnalysis(for: key))
             }
         }
         guard !closed else { return }
         for (request, diskAnalysis) in loaded {
             if wasInvalidated(request, since: epoch) { continue }
-            let key = resultKey(for: request)
+            let key = resultKey(for: request, mode: mode)
             if results.memoryResult(for: key) != nil { continue }
             if let diskAnalysis {
                 results.storeInMemory(
                     RegionSharpnessRecord(key: key, request: request, analysis: diskAnalysis))
                 continue
             }
-            submit(request, priority: priority)
+            submit(request, priority: priority, mode: mode)
         }
         pump()
+    }
+
+    /// Queues multi-photo similar groups for background analysis at `priority` (defaulting to
+    /// low-priority `.folder` and `.scored` mode), skipping singletons (`count < 2`).
+    public func submitSimilarGroups(
+        _ groups: [[RegionSharpnessRequest]],
+        priority: SharpnessWorkPriority = .folder,
+        mode: SharpnessAnalysisMode = .scored
+    ) async {
+        guard !closed else { return }
+        var queued: [RegionSharpnessRequest] = []
+        var seenAcrossGroups: Set<SharpnessResultKey> = []
+        for group in groups {
+            var uniqueInGroup: [RegionSharpnessRequest] = []
+            var seenInGroup: Set<SharpnessResultKey> = []
+            for request in group {
+                let key = resultKey(for: request, mode: mode)
+                if seenInGroup.insert(key).inserted {
+                    uniqueInGroup.append(request)
+                }
+            }
+            guard uniqueInGroup.count >= 2 else { continue }
+            for request in uniqueInGroup {
+                let key = resultKey(for: request, mode: mode)
+                if seenAcrossGroups.insert(key).inserted {
+                    queued.append(request)
+                }
+            }
+        }
+        guard !queued.isEmpty else { return }
+        await submit(queued, priority: priority, mode: mode)
     }
 
     /// One photo's analysis at interactive priority (#216): a valid cached result (memory or disk)
     /// returns without new work, an in-flight analysis is joined (and promoted), and only a new
     /// photo starts work. Returns nil when the scheduler closed or the photo was invalidated.
     ///
-    /// `onAutofocus` receives the AF path before face detection completes (#215). A current
-    /// joiner gets an already-produced answer immediately or shares the eventual early
+    /// `onAutofocus` receives the AF path before face detection or pixel scoring completes (#215).
+    /// A current joiner gets an already-produced answer immediately or shares the eventual early
     /// delivery; a cached revisit gets the cached AF answer. Generation checks still suppress
     /// callbacks from dropped work.
     public func analyzeCurrent(
         _ request: RegionSharpnessRequest,
+        mode: SharpnessAnalysisMode = .regionsOnly,
         onAutofocus: (@Sendable (RegionSharpnessPathResult) -> Void)? = nil
     ) async -> RegionSharpnessAnalysis? {
         guard !closed, !Task.isCancelled else { return nil }
-        let key = resultKey(for: request)
+        let key = resultKey(for: request, mode: mode)
         if let cached = results.memoryResult(for: key) {
             onAutofocus?(cached.autofocus)
             return cached
@@ -318,7 +367,7 @@ public actor RegionSharpnessScheduler {
             }
         }
         if jobs[key] == nil {
-            submit(request, priority: .current)
+            submit(request, priority: .current, mode: mode)
             pump()
         }
         let lifetime = SharpnessCallbackLifetime()
@@ -358,8 +407,11 @@ public actor RegionSharpnessScheduler {
         }
     }
 
-    private func submit(_ request: RegionSharpnessRequest, priority: SharpnessWorkPriority) {
-        let key = resultKey(for: request)
+    private func submit(
+        _ request: RegionSharpnessRequest, priority: SharpnessWorkPriority,
+        mode: SharpnessAnalysisMode
+    ) {
+        let key = resultKey(for: request, mode: mode)
         if results.memoryResult(for: key) != nil { return }
         if var existing = jobs[key] {
             if priority < existing.priority {
@@ -380,19 +432,20 @@ public actor RegionSharpnessScheduler {
 
     /// Applies #216's priority order for the folder view the person is in now: the current
     /// photo, its burst/similar group, and nearby/prefetch photos keep or gain their rank,
-    /// and every queued or running analysis an earlier view promoted is demoted back to
-    /// folder priority — rapid navigation leaves no obsolete urgent backlog.
+    /// and every queued or running analysis of the same `mode` an earlier view promoted is
+    /// demoted back to folder priority — rapid navigation leaves no obsolete urgent backlog.
     public func focus(
         current: RegionSharpnessRequest,
         group: [RegionSharpnessRequest] = [],
         nearby: [RegionSharpnessRequest] = [],
+        mode: SharpnessAnalysisMode = .regionsOnly,
         cancellingObsolete: Bool = false
     ) {
         guard !closed else { return }
         let ranked: [(RegionSharpnessRequest, SharpnessWorkPriority)] =
             [(current, .current)] + group.map { ($0, .group) } + nearby.map { ($0, .nearby) }
-        let kept = Set(ranked.map { resultKey(for: $0.0) })
-        for key in Array(jobs.keys) where !kept.contains(key) {
+        let kept = Set(ranked.map { resultKey(for: $0.0, mode: mode) })
+        for key in Array(jobs.keys) where key.mode == mode && !kept.contains(key) {
             if cancellingObsolete {
                 drop(key: key)
             } else {
@@ -402,12 +455,130 @@ public actor RegionSharpnessScheduler {
         }
         var assigned: Set<SharpnessResultKey> = []
         for (request, priority) in ranked {
-            let key = resultKey(for: request)
+            let key = resultKey(for: request, mode: mode)
             // The first occurrence is the highest rank. A photo that moved from current to
             // group/nearby must lose its old urgency even though its work remains shared.
             guard assigned.insert(key).inserted else { continue }
             if var job = jobs[key] {
                 job.priority = priority
+                jobs[key] = job
+            }
+        }
+        pump()
+    }
+
+    /// Promotes an entered multi-photo group (`members.count >= 2`) immediately to `.group`
+    /// (with `current` at `.current`), submitting any uncached/unqueued members and demoting
+    /// previously promoted work of the same `mode` back to `.folder`. Singletons (`count < 2`)
+    /// are never queued and still demote prior group work.
+    public func prioritizeGroup(
+        members: [RegionSharpnessRequest],
+        current: RegionSharpnessRequest? = nil,
+        mode: SharpnessAnalysisMode = .scored
+    ) async {
+        guard !closed else { return }
+        groupFocusEpoch &+= 1
+        let epoch = groupFocusEpoch
+
+        var uniqueMembers: [RegionSharpnessRequest] = []
+        var seenKeys: Set<SharpnessResultKey> = []
+        for request in members {
+            let key = resultKey(for: request, mode: mode)
+            if seenKeys.insert(key).inserted {
+                uniqueMembers.append(request)
+            }
+        }
+
+        guard uniqueMembers.count >= 2 else {
+            for key in Array(jobs.keys) where key.mode == mode && jobs[key]?.priority != .folder {
+                jobs[key]?.priority = .folder
+            }
+            pump()
+            return
+        }
+
+        let currentKey = current.map { resultKey(for: $0, mode: mode) }
+        let targetCurrent: RegionSharpnessRequest? =
+            if let current, let currentKey, seenKeys.contains(currentKey) {
+                current
+            } else {
+                nil
+            }
+        let groupOthers = uniqueMembers.filter {
+            resultKey(for: $0, mode: mode) != currentKey
+        }
+        let orderedRequests = (targetCurrent.map { [$0] } ?? []) + groupOthers
+
+        applyGroupFocus(
+            targetCurrent: targetCurrent, groupOthers: groupOthers, kept: seenKeys, mode: mode)
+
+        var uncachedMissing: [(RegionSharpnessRequest, SharpnessWorkPriority)] = []
+        for request in orderedRequests {
+            let key = resultKey(for: request, mode: mode)
+            if results.memoryResult(for: key) != nil || jobs[key] != nil { continue }
+            let priority: SharpnessWorkPriority = (key == currentKey) ? .current : .group
+            uncachedMissing.append((request, priority))
+        }
+        guard !uncachedMissing.isEmpty else { return }
+
+        if results.hasDiskCache {
+            let invalidEpoch = invalidationEpoch
+            let resultsStore = results
+            let version = parametersVersion
+            let diskResults = await withTaskExecutorPreference(ImageWorkExecutor.current) {
+                uncachedMissing.map {
+                    request, priority -> (
+                        RegionSharpnessRequest, SharpnessWorkPriority, RegionSharpnessAnalysis?
+                    ) in
+                    let key = Self.resultKey(
+                        for: request, parametersVersion: version, mode: mode)
+                    return (request, priority, resultsStore.diskAnalysis(for: key))
+                }
+            }
+            guard !closed, epoch == groupFocusEpoch else { return }
+            for (request, priority, diskAnalysis) in diskResults {
+                if wasInvalidated(request, since: invalidEpoch) { continue }
+                let key = resultKey(for: request, mode: mode)
+                if results.memoryResult(for: key) != nil { continue }
+                if let diskAnalysis {
+                    results.storeInMemory(
+                        RegionSharpnessRecord(key: key, request: request, analysis: diskAnalysis))
+                    continue
+                }
+                submit(request, priority: priority, mode: mode)
+            }
+        } else {
+            for (request, priority) in uncachedMissing {
+                submit(request, priority: priority, mode: mode)
+            }
+        }
+
+        applyGroupFocus(
+            targetCurrent: targetCurrent, groupOthers: groupOthers, kept: seenKeys, mode: mode)
+    }
+
+    private func applyGroupFocus(
+        targetCurrent: RegionSharpnessRequest?,
+        groupOthers: [RegionSharpnessRequest],
+        kept: Set<SharpnessResultKey>,
+        mode: SharpnessAnalysisMode
+    ) {
+        for key in Array(jobs.keys) where key.mode == mode && !kept.contains(key) {
+            if jobs[key]?.priority != .folder {
+                jobs[key]?.priority = .folder
+            }
+        }
+        if let targetCurrent {
+            let key = resultKey(for: targetCurrent, mode: mode)
+            if var job = jobs[key] {
+                job.priority = .current
+                jobs[key] = job
+            }
+        }
+        for request in groupOthers {
+            let key = resultKey(for: request, mode: mode)
+            if var job = jobs[key], job.priority != .group {
+                job.priority = .group
                 jobs[key] = job
             }
         }
@@ -429,8 +600,12 @@ public actor RegionSharpnessScheduler {
         paused = false
         let resuming = pausedWaiters
         pausedWaiters.removeAll()
-        for waiters in resuming.values {
-            for waiter in waiters { waiter.resume() }
+        let orderedKeys = resuming.keys.sorted { lhs, rhs in
+            outranks(jobRank(for: lhs), jobRank(for: rhs))
+        }
+        resumingKeys.formUnion(orderedKeys)
+        for key in orderedKeys {
+            for waiter in resuming[key] ?? [] { waiter.resume() }
         }
         for stage in SharpnessAnalysisStage.allCases { drain(stage) }
         pump()
@@ -455,9 +630,18 @@ public actor RegionSharpnessScheduler {
 
     /// Discards cached memory and disk results (and cancels any matching queued/running jobs)
     /// for the supplied requests without emitting a source-change invalidation event.
-    public func discardResults(for requests: [RegionSharpnessRequest]) async {
+    /// When `mode` is `nil`, both `.regionsOnly` and `.scored` entries for `requests` are cleared.
+    public func discardResults(
+        for requests: [RegionSharpnessRequest],
+        mode: SharpnessAnalysisMode? = nil
+    ) async {
         guard !requests.isEmpty else { return }
-        let keys = Array(Set(requests.map { resultKey(for: $0) }))
+        let modes: [SharpnessAnalysisMode] = mode.map { [$0] } ?? [.regionsOnly, .scored]
+        let keys = Array(
+            Set(
+                requests.flatMap { request in
+                    modes.map { resultKey(for: request, mode: $0) }
+                }))
         let files = Set(requests.flatMap(\.fileURLs))
         invalidationEpoch &+= 1
         for file in files { latestInvalidationEpoch[file] = invalidationEpoch }
@@ -476,6 +660,7 @@ public actor RegionSharpnessScheduler {
     /// stage entries to drain.
     public func close() async {
         closed = true
+        resumingKeys.removeAll()
         for key in Array(pausedWaiters.keys) { resumePausedWaiters(of: key) }
         let running = jobs.values.compactMap(\.task)
         for key in Array(jobs.keys) { drop(key: key) }
@@ -520,6 +705,7 @@ public actor RegionSharpnessScheduler {
     func requestStage(
         _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey
     ) async throws {
+        var clearedResuming = false
         while paused, !closed, jobs[key] != nil {
             try Task.checkCancellation()
             // Parked under the job's key, so invalidate/drop can resume (and thereby cancel)
@@ -527,13 +713,29 @@ public actor RegionSharpnessScheduler {
             await withCheckedContinuation { continuation in
                 pausedWaiters[key, default: []].append(continuation)
             }
+            if resumingKeys.remove(key) != nil {
+                clearedResuming = true
+            }
+        }
+        if resumingKeys.remove(key) != nil {
+            clearedResuming = true
+        }
+        defer {
+            if clearedResuming, !paused, !closed, resumingKeys.isEmpty {
+                for anyStage in SharpnessAnalysisStage.allCases { drain(anyStage) }
+            }
         }
         try Task.checkCancellation()
         guard !closed, jobs[key] != nil else { throw CancellationError() }
         guard var state = stages[stage] else { throw CancellationError() }
-        guard state.activeKeys.count < state.limit, state.waiters.isEmpty else {
+        let blockedByResuming = hasHigherPriorityResumingKey(than: key)
+        let blockedByWaiter = hasHigherPriorityOrEqualWaiter(in: state.waiters, than: key)
+        guard state.activeKeys.count < state.limit, !blockedByResuming, !blockedByWaiter else {
             waiterSequence += 1
             let sequence = waiterSequence
+            if clearedResuming, !paused, !closed, resumingKeys.isEmpty {
+                drain(stage)
+            }
             try await withTaskCancellationHandler {
                 try await self.park(
                     stage, of: key, sequence: sequence)
@@ -544,6 +746,34 @@ public actor RegionSharpnessScheduler {
         }
         admit(stage, key: key, into: &state)
         stages[stage] = state
+    }
+
+    private func jobRank(for key: SharpnessResultKey) -> (SharpnessWorkPriority, Int) {
+        guard let job = jobs[key] else { return (.folder, .max) }
+        return (job.priority, job.sequence)
+    }
+
+    private func outranks(
+        _ lhs: (SharpnessWorkPriority, Int), _ rhs: (SharpnessWorkPriority, Int)
+    ) -> Bool {
+        lhs.0 < rhs.0 || (lhs.0 == rhs.0 && lhs.1 < rhs.1)
+    }
+
+    private func hasHigherPriorityResumingKey(than key: SharpnessResultKey) -> Bool {
+        let target = jobRank(for: key)
+        return resumingKeys.contains { other in
+            other != key && jobs[other] != nil && outranks(jobRank(for: other), target)
+        }
+    }
+
+    private func hasHigherPriorityOrEqualWaiter(
+        in waiters: [Waiter], than key: SharpnessResultKey
+    ) -> Bool {
+        let target = jobRank(for: key)
+        return waiters.contains { waiter in
+            jobs[waiter.key] != nil
+                && (waiter.key == key || !outranks(target, jobRank(for: waiter.key)))
+        }
     }
 
     /// Resumes (and thereby ends) every pause-park of one job.
@@ -703,7 +933,7 @@ public actor RegionSharpnessScheduler {
         onAutofocus: (@Sendable (RegionSharpnessPathResult) -> Void)?
     ) async {
         let analysis = try? await analyzer.gated(by: gate).analyzeGated(
-            request, onAutofocus: onAutofocus)
+            request, mode: key.mode, onAutofocus: onAutofocus)
         if let analysis, results.hasDiskCache,
             let record = await owner.recordToPersist(
                 key: key, generation: generation, analysis: analysis)
@@ -754,7 +984,13 @@ public actor RegionSharpnessScheduler {
     /// Cancels one job: parked stage entries are refused, its task is cancelled, waiters get
     /// nil.
     private func drop(key: SharpnessResultKey) {
-        guard let job = jobs.removeValue(forKey: key) else { return }
+        let clearedResuming = resumingKeys.remove(key) != nil
+        guard let job = jobs.removeValue(forKey: key) else {
+            if clearedResuming, !paused, !closed, resumingKeys.isEmpty {
+                for stage in SharpnessAnalysisStage.allCases { drain(stage) }
+            }
+            return
+        }
         // Any later same-key job is a new generation; this drop retires the old one.
         generations[key] = (generations[key] ?? 0) + 1
         resumePausedWaiters(of: key)
@@ -771,6 +1007,9 @@ public actor RegionSharpnessScheduler {
             state.waiters.removeAll { $0.key == key }
             stages[stage] = state
             for waiter in parked { waiter.continuation.resume(throwing: CancellationError()) }
+        }
+        if clearedResuming, !paused, !closed, resumingKeys.isEmpty {
+            for stage in SharpnessAnalysisStage.allCases { drain(stage) }
         }
         if !closed {
             emit(.settled(key: key, request: job.request, analysis: nil))
@@ -791,16 +1030,21 @@ public actor RegionSharpnessScheduler {
         request.fileURLs.contains { (latestInvalidationEpoch[$0] ?? 0) > epoch }
     }
 
-    public nonisolated func resultKey(for request: RegionSharpnessRequest) -> SharpnessResultKey {
-        Self.resultKey(for: request, parametersVersion: parametersVersion)
+    public nonisolated func resultKey(
+        for request: RegionSharpnessRequest,
+        mode: SharpnessAnalysisMode = .regionsOnly
+    ) -> SharpnessResultKey {
+        Self.resultKey(for: request, parametersVersion: parametersVersion, mode: mode)
     }
 
     private nonisolated static func resultKey(
-        for request: RegionSharpnessRequest, parametersVersion: Int
+        for request: RegionSharpnessRequest,
+        parametersVersion: Int,
+        mode: SharpnessAnalysisMode
     ) -> SharpnessResultKey {
         SharpnessResultKey(
             folderSession: request.locationIdentity, photo: request.primaryURL,
-            revision: request.primaryRevision, parametersVersion: parametersVersion)
+            revision: request.primaryRevision, parametersVersion: parametersVersion, mode: mode)
     }
 }
 

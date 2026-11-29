@@ -570,7 +570,8 @@ struct FolderPreparationAccountant: Sendable {
         analysis: RegionSharpnessAnalysis?
     ) -> Bool {
         guard key.folderSession == folder.rawValue,
-            key.parametersVersion == parametersVersion
+            key.parametersVersion == parametersVersion,
+            key.mode == .regionsOnly
         else { return false }
         let primaryURL = request.primaryURL.standardizedFileURL
         guard let candidateIDs = urlIndex[primaryURL] else { return false }

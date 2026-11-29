@@ -62,16 +62,21 @@ public protocol RegionSharpnessReading: Sendable {
     func properties(of url: URL) async -> ImageProperties?
     /// One preview for face detection, orientation applied, or the reason there is none.
     func preview(_ request: RegionSharpnessRequest) async -> Result<CGImage, RegionImageFailure>
+    /// The single high-resolution acquisition shared across all scorable regions (#208, #383).
+    func highResolution(_ request: RegionSharpnessRequest) async -> Result<
+        CGImage, RegionImageFailure
+    >
 }
 
-/// The analysis engine: camera-AF regions from metadata and Vision face/eye regions from
-/// the bounded preview (#208, #278).
+/// The analysis engine: camera-AF regions from metadata, Vision face/eye regions from the
+/// bounded preview, and optional Tenengrad scoring over one shared high-resolution acquisition
+/// (#208, #278, #383).
 ///
-/// The AF path needs no decoded pixels and is delivered to ``analyze(_:onAutofocus:)``'s
+/// The AF path needs no decoded pixels and is delivered to ``analyze(_:mode:onAutofocus:)``'s
 /// callback immediately after the metadata read for both located regions and unavailability —
-/// before face detection runs. The callback fires exactly once per analysis; the returned
-/// ``RegionSharpnessAnalysis`` carries the same AF result again for callers that read only the
-/// combined value.
+/// before face detection or pixel scoring runs. The callback fires exactly once per analysis;
+/// the returned ``RegionSharpnessAnalysis`` carries the AF result (with scores when
+/// ``SharpnessAnalysisMode/scored`` ran) for callers reading the combined value.
 ///
 /// This type holds no state between calls; prioritization and caching live in the scheduler
 /// (#216).
@@ -85,6 +90,7 @@ public struct RegionSharpnessAnalyzer: Sendable {
 
     private let reader: any RegionSharpnessReading
     private let faceDetector: any FaceRegionDetecting
+    private let scorer: RegionSharpnessScorer
     private let metadataReader: AutofocusMetadataReader
     private let stages: any RegionSharpnessStageGate
 
@@ -93,12 +99,15 @@ public struct RegionSharpnessAnalyzer: Sendable {
     }
 
     init(
-        reader: any RegionSharpnessReading, faces: any FaceRegionDetecting,
+        reader: any RegionSharpnessReading,
+        faces: any FaceRegionDetecting,
+        scorer: RegionSharpnessScorer = RegionSharpnessScorer(),
         metadataReader: AutofocusMetadataReader = AutofocusMetadataReader(),
         stages: any RegionSharpnessStageGate = UngatedSharpnessStage()
     ) {
         self.reader = reader
         self.faceDetector = faces
+        self.scorer = scorer
         self.metadataReader = metadataReader
         self.stages = stages
     }
@@ -106,29 +115,32 @@ public struct RegionSharpnessAnalyzer: Sendable {
     /// The same engine admitting its stages through another gate (#216).
     func gated(by stages: any RegionSharpnessStageGate) -> RegionSharpnessAnalyzer {
         RegionSharpnessAnalyzer(
-            reader: reader, faces: faceDetector,
+            reader: reader, faces: faceDetector, scorer: scorer,
             metadataReader: metadataReader, stages: stages)
     }
 
     /// Runs one photo's analysis and returns both paths' results.
     ///
-    /// `onAutofocus`, when supplied, receives the AF path's finished result straight after the
-    /// metadata read without waiting for face detection to finish.
+    /// `onAutofocus`, when supplied, receives the AF path's located/unavailable metadata result
+    /// straight after the metadata read without waiting for face detection or pixel scoring.
     public func analyze(
         _ request: RegionSharpnessRequest,
+        mode: SharpnessAnalysisMode = .regionsOnly,
         onAutofocus: ((RegionSharpnessPathResult) -> Void)? = nil
     ) async -> RegionSharpnessAnalysis {
         guard
-            let analysis = try? await analyzeGated(request, onAutofocus: onAutofocus)
+            let analysis = try? await analyzeGated(
+                request, mode: mode, onAutofocus: onAutofocus)
         else { preconditionFailure("The ungated analysis path admits every stage") }
         return analysis
     }
 
-    /// ``analyze(_:onAutofocus:)`` with a stage gate: each bounded stage's admission can stop
+    /// ``analyze(_:mode:onAutofocus:)`` with a stage gate: each bounded stage's admission can stop
     /// an analysis that became obsolete before its work started (#216). A refused analysis
     /// throws `CancellationError` instead of returning a result a caller could publish.
     public func analyzeGated(
         _ request: RegionSharpnessRequest,
+        mode: SharpnessAnalysisMode = .regionsOnly,
         onAutofocus: ((RegionSharpnessPathResult) -> Void)? = nil
     ) async throws -> RegionSharpnessAnalysis {
         let analysisInterval = Self.signposter.beginInterval(
@@ -137,7 +149,8 @@ public struct RegionSharpnessAnalyzer: Sendable {
 
         // Stage 1 — AF metadata, admitted through its own bound so a folder-wide background
         // submit does not fan out one ImageIO read per photo at once (#216). Both located
-        // regions and missing-metadata answers are final here, before face detection starts.
+        // regions and missing-metadata answers are delivered immediately, before face
+        // detection or pixel acquisition starts.
         try await stages.enter(.metadataRead)
         let metadataInterval = Self.signposter.beginInterval(
             "SharpnessMetadataRead", id: Self.signposter.makeSignpostID())
@@ -147,29 +160,115 @@ public struct RegionSharpnessAnalyzer: Sendable {
         Self.signposter.endInterval("SharpnessMetadataRead", metadataInterval)
         await stages.exit(.metadataRead)
 
-        let autofocusResult = Self.autofocusPath(located: autofocus)
-        onAutofocus?(autofocusResult)
+        let initialAutofocus = Self.autofocusPath(located: autofocus)
+        onAutofocus?(initialAutofocus)
 
-        // Stage 2 — preview read and Vision face/eye localization. Presentation analysis skips
-        // pixel acquisition and scoring, validating regions directly in normalized coordinates.
+        // Stage 2 — preview read and Vision face/eye localization.
         let detectionStage = try await Self.runDetection(
             reader: reader, detector: faceDetector, request: request, stages: stages)
         let faces = Self.detectedFaces(of: detectionStage.outcome)
-        let faceEvidence = Self.validatedFaces(faces)
+        let initialFaceEvidence = Self.validatedFaces(faces)
+
+        guard mode == .scored else {
+            return RegionSharpnessAnalysis(
+                autofocus: initialAutofocus,
+                faces: Self.facePath(
+                    detection: detectionStage.outcome, faces: faces,
+                    preview: detectionStage.preview, evidence: initialFaceEvidence),
+                acquisitionFailure: nil,
+                timings: RegionSharpnessTimings(
+                    metadataRead: metadata.duration,
+                    previewRead: detectionStage.previewDuration,
+                    faceDetection: detectionStage.detectionDuration))
+        }
+
+        let initialAutofocusEvidence: [RegionSharpnessEvidence] =
+            if case .regions(let located) = initialAutofocus { located } else { [] }
+        let hasScorableRegion =
+            initialAutofocusEvidence.contains { $0.unavailableBecause == nil }
+            || initialFaceEvidence.contains { $0.unavailableBecause == nil }
+
+        guard hasScorableRegion else {
+            return RegionSharpnessAnalysis(
+                autofocus: initialAutofocus,
+                faces: Self.facePath(
+                    detection: detectionStage.outcome, faces: faces,
+                    preview: detectionStage.preview, evidence: initialFaceEvidence),
+                acquisitionFailure: nil,
+                timings: RegionSharpnessTimings(
+                    metadataRead: metadata.duration,
+                    previewRead: detectionStage.previewDuration,
+                    faceDetection: detectionStage.detectionDuration))
+        }
+
+        // Stage 3 — single shared high-resolution acquisition across all AF, face, and eye regions.
+        let acquisition = try await Self.acquirePixels(
+            reader: reader, request: request, stages: stages)
+
+        // Stage 4 — bounded Tenengrad scoring over all located regions from the single bitmap.
+        let scoring = try await measureThrowing {
+            try await Self.scoreRegions(
+                autofocus: initialAutofocusEvidence,
+                faces: initialFaceEvidence,
+                in: acquisition.pixels,
+                missingPixelsReason: acquisition.missingPixelsReason,
+                scorer: scorer,
+                stages: stages)
+        }
+
+        let finalAutofocus: RegionSharpnessPathResult =
+            if case .failure(let missing) = autofocus {
+                .unavailable(.noAutofocusMetadata(missing))
+            } else {
+                .regions(scoring.value.autofocus)
+            }
 
         return RegionSharpnessAnalysis(
-            autofocus: autofocusResult,
+            autofocus: finalAutofocus,
             faces: Self.facePath(
                 detection: detectionStage.outcome, faces: faces,
-                preview: detectionStage.preview, evidence: faceEvidence),
-            acquisitionFailure: nil,
+                preview: detectionStage.preview, evidence: scoring.value.faces),
+            acquisitionFailure: acquisition.failure,
             timings: RegionSharpnessTimings(
                 metadataRead: metadata.duration,
                 previewRead: detectionStage.previewDuration,
-                faceDetection: detectionStage.detectionDuration))
+                faceDetection: detectionStage.detectionDuration,
+                pixelAcquisition: acquisition.duration,
+                regionScoring: scoring.duration))
     }
 
     // MARK: - Stages
+
+    private struct AcquisitionStage {
+        let pixels: CGImage?
+        let failure: RegionImageFailure?
+        let duration: ContinuousClock.Duration?
+
+        var missingPixelsReason: RegionScoreUnavailable? {
+            failure.map { $0 == .staleSource ? .staleSource : .pixelsUnavailable }
+        }
+    }
+
+    private static func acquirePixels(
+        reader: any RegionSharpnessReading,
+        request: RegionSharpnessRequest,
+        stages: any RegionSharpnessStageGate
+    ) async throws -> AcquisitionStage {
+        try await stages.enter(.pixelAcquisition)
+        let acquisitionInterval = Self.signposter.beginInterval(
+            "SharpnessPixelAcquisition", id: Self.signposter.makeSignpostID())
+        let acquisition = await measure { await reader.highResolution(request) }
+        Self.signposter.endInterval("SharpnessPixelAcquisition", acquisitionInterval)
+        await stages.exit(.pixelAcquisition)
+        switch acquisition.value {
+        case .success(let image):
+            return AcquisitionStage(
+                pixels: image, failure: nil, duration: acquisition.duration)
+        case .failure(let failure):
+            return AcquisitionStage(
+                pixels: nil, failure: failure, duration: acquisition.duration)
+        }
+    }
 
     /// One detection stage's recorded facts: the preview it read, the detection outcome, and
     /// each read's duration.
@@ -206,6 +305,94 @@ public struct RegionSharpnessAnalyzer: Sendable {
         return DetectionStage(
             preview: preview.value, previewDuration: preview.duration, outcome: outcome,
             detectionDuration: start.duration(to: .now))
+    }
+
+    /// Scores located AF, face, and eye regions against the single shared pixel acquisition on the
+    /// image-work executor so CGContext drawing and the Sobel loop stay off the cooperative pool.
+    private static func scoreRegions(
+        autofocus: [RegionSharpnessEvidence],
+        faces: [RegionSharpnessEvidence],
+        in pixels: CGImage?,
+        missingPixelsReason: RegionScoreUnavailable?,
+        scorer: RegionSharpnessScorer,
+        stages: any RegionSharpnessStageGate
+    ) async throws -> (autofocus: [RegionSharpnessEvidence], faces: [RegionSharpnessEvidence]) {
+        let regionCount = autofocus.count + faces.count
+        try await stages.enter(.regionScoring)
+        let scoringInterval = Self.signposter.beginInterval(
+            "SharpnessRegionScoring", id: Self.signposter.makeSignpostID(),
+            "regions=\(regionCount)")
+        let scored = await withTaskExecutorPreference(ImageWorkExecutor.current) {
+            (
+                autofocus: autofocus.map {
+                    scoreRegion(
+                        $0, in: pixels, missingPixelsReason: missingPixelsReason, scorer: scorer)
+                },
+                faces: faces.map {
+                    scoreRegion(
+                        $0, in: pixels, missingPixelsReason: missingPixelsReason, scorer: scorer)
+                }
+            )
+        }
+        Self.signposter.endInterval("SharpnessRegionScoring", scoringInterval)
+        await stages.exit(.regionScoring)
+        return scored
+    }
+
+    private static func scoreRegion(
+        _ evidence: RegionSharpnessEvidence,
+        in pixels: CGImage?,
+        missingPixelsReason: RegionScoreUnavailable?,
+        scorer: RegionSharpnessScorer
+    ) -> RegionSharpnessEvidence {
+        guard let pixels else {
+            let reason: RegionScoreUnavailable
+            if missingPixelsReason == .staleSource {
+                reason = .staleSource
+            } else {
+                reason = evidence.unavailableBecause ?? missingPixelsReason ?? .pixelsUnavailable
+            }
+            return RegionSharpnessEvidence(
+                kind: evidence.kind,
+                groupIndex: evidence.groupIndex,
+                region: evidence.region,
+                score: nil,
+                unavailableBecause: reason)
+        }
+        if let existingReason = evidence.unavailableBecause {
+            return RegionSharpnessEvidence(
+                kind: evidence.kind,
+                groupIndex: evidence.groupIndex,
+                region: evidence.region,
+                score: nil,
+                unavailableBecause: existingReason)
+        }
+        let size = CGSize(width: pixels.width, height: pixels.height)
+        guard let rect = evidence.region.pixelRect(in: size) else {
+            return RegionSharpnessEvidence(
+                kind: evidence.kind,
+                groupIndex: evidence.groupIndex,
+                region: evidence.region,
+                score: nil,
+                unavailableBecause: .regionOutsideImage)
+        }
+        guard rect.width >= CGFloat(RegionSharpnessScorer.minimumEdge),
+            rect.height >= CGFloat(RegionSharpnessScorer.minimumEdge),
+            let score = scorer.score(image: pixels, region: evidence.region)
+        else {
+            return RegionSharpnessEvidence(
+                kind: evidence.kind,
+                groupIndex: evidence.groupIndex,
+                region: evidence.region,
+                score: nil,
+                unavailableBecause: .regionTooSmall)
+        }
+        return RegionSharpnessEvidence(
+            kind: evidence.kind,
+            groupIndex: evidence.groupIndex,
+            region: evidence.region,
+            score: score,
+            unavailableBecause: nil)
     }
 
     // MARK: - Region location
@@ -304,5 +491,14 @@ private func measure<T: Sendable>(_ body: () async -> T) async -> (
 ) {
     let start = ContinuousClock.now
     let value = await body()
+    return (value, start.duration(to: .now))
+}
+
+/// The same clock around a stage whose admission can stop the analysis (#216).
+private func measureThrowing<T: Sendable>(_ body: () async throws -> T) async throws -> (
+    value: T, duration: ContinuousClock.Duration?
+) {
+    let start = ContinuousClock.now
+    let value = try await body()
     return (value, start.duration(to: .now))
 }
