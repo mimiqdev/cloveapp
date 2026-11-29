@@ -74,6 +74,55 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         }
     }
 
+    @Test func badgeSnapsStraightStrokesSymmetricallyAcrossDisplayScalesAndSizes() throws {
+        for size in [GroupSharpnessBadge.Size.standard, GroupSharpnessBadge.Size.compact] {
+            let backing = size.backingDimension
+            let inset = (backing - size.glyphDimension) / 2
+            let glyphRect = CGRect(
+                x: inset, y: inset, width: size.glyphDimension, height: size.glyphDimension)
+
+            for displayScale in [CGFloat(2), CGFloat(3)] {
+                let grid = GroupSharpnessBadge.pixelGrid(
+                    for: glyphRect, displayScale: displayScale)
+                let scale = size.glyphDimension / 16
+                let backingWidthPx = backing * displayScale
+                let strokePixels = Int((grid.strokeWidth * displayScale).rounded())
+                let expectedFraction: CGFloat = strokePixels.isMultiple(of: 2) ? 0 : 0.5
+
+                let leftBracketPx =
+                    grid.snapStrokeCoordinate(glyphRect.minX + 2.25 * scale) * displayScale
+                let softLeftPx =
+                    grid.snapStrokeCoordinate(glyphRect.minX + 6.35 * scale) * displayScale
+                #expect(abs(leftBracketPx - leftBracketPx.rounded(.down) - expectedFraction) < 0.01)
+                #expect(abs(softLeftPx - softLeftPx.rounded(.down) - expectedFraction) < 0.01)
+                #expect(leftBracketPx * 2 < backingWidthPx)
+                #expect(softLeftPx * 2 < backingWidthPx)
+
+                let bestPixels = try renderedBadgePixels(
+                    advisory: .best, size: size, theme: .dark, scale: displayScale)
+                let softPixels = try renderedBadgePixels(
+                    advisory: .soft, size: size, theme: .dark, scale: displayScale)
+                #expect(bestPixels.width == Int(backing * displayScale))
+                #expect(softPixels.width == Int(backing * displayScale))
+
+                // Horizontal midline ink for vertical bracket legs sits symmetrically at exact edges.
+                let midY = bestPixels.height / 2
+                let topQuarterY = max(2, Int((inset + 3.5 * scale) * displayScale))
+                let leftCol = Int((leftBracketPx - 0.5).rounded())
+                let rightCol = bestPixels.width - 1 - leftCol
+                #expect(bestPixels.pixel(x: leftCol, y: topQuarterY).a > 200)
+                #expect(bestPixels.pixel(x: rightCol, y: topQuarterY).a > 200)
+                #expect(
+                    softPixels.pixel(x: Int((softLeftPx - 0.5).rounded()), y: midY).a > 80)
+                #expect(
+                    softPixels.pixel(
+                        x: softPixels.width - 1 - Int((softLeftPx - 0.5).rounded()), y: midY
+                    ).a
+                        > 80)
+            }
+        }
+    }
+
     @Test func detailPhotoFrameHidesBadgeWhenNeutralOrRejectedAndCoexistsWithStars() throws {
         let folder = FolderIdentity(rawValue: "badge-frame-test")
         let photoID = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "mmq0001")
@@ -190,6 +239,88 @@ struct GroupSharpnessBadgeAndSchedulingTests {
 
         let groupPixels = try await captureFilmstrip(expandedGroup: activeGroup)
         #expect(groupPixels.hasPixelClose(to: darkGreen, tolerance: 45))
+    }
+
+    @Test func groupFocusFilmstripPreservesDetailPhotoFrameIdentityWhenAdvisoriesArrive()
+        async throws
+    {
+        let folder = FolderIdentity(rawValue: "filmstrip-identity-test")
+        let p1 = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "mmq0001")
+        let p2 = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "mmq0002")
+        let photos = [
+            GridPhoto(id: p1, fileName: "MMQ0001.ARW", time: .unavailable),
+            GridPhoto(id: p2, fileName: "MMQ0002.ARW", time: .unavailable),
+        ]
+        let groupID = GroupID(rawValue: "burst-identity")
+        let groups = [BrowsingGroup(id: groupID, members: [p1, p2])]
+        let timeline = DetailTimeline(photos: photos, groups: groups, groupsEnabled: true)
+        let activeGroup = try #require(timeline.activeGroup(with: groupID))
+
+        let blueThumb = Self.makeSolidImage(
+            width: 64, height: 64, r: 0.10, g: 0.45, b: 0.92)
+        let thumbnails = ToggleableFrameThumbnails(image: blueThumb)
+        let darkGreen = RGBA(r: 0x34, g: 0xD3, b: 0x99, a: 255)
+        let blueRGBA = RGBA(r: 25, g: 115, b: 235, a: 255)
+
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 140)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func makeStrip(advisories: [PhotoIdentity: GroupSharpnessAdvisory]) -> AnyView {
+            AnyView(
+                DetailFilmstrip(
+                    timeline: timeline,
+                    expandedGroup: activeGroup,
+                    current: p1,
+                    thumbnails: thumbnails,
+                    groupSharpnessAdvisories: advisories,
+                    openPhoto: { _ in },
+                    selectGroupPhoto: { _ in },
+                    expandGroup: { _ in },
+                    collapseGroup: {}
+                )
+                .frame(width: 390, height: DetailFilmstrip.Metrics.standard.bandHeight)
+                .background(Color.black)
+                .ignoresSafeArea()
+                .environment(\.cloveTheme, .dark)
+                .environment(\.cloveReduceMotionOverride, true)
+            )
+        }
+
+        let host = UIHostingController(rootView: makeStrip(advisories: [:]))
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .black
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+
+        let region = CGRect(
+            x: 0,
+            y: (window.bounds.height - DetailFilmstrip.Metrics.standard.bandHeight) / 2.0,
+            width: 390,
+            height: DetailFilmstrip.Metrics.standard.bandHeight
+        )
+        try await eventually {
+            let buffer = try? captureWindowRegion(region, in: window, scale: 2)
+            return buffer?.hasPixelClose(to: blueRGBA, tolerance: 35) == true
+        }
+
+        // Disable further thumbnail fetches so if advisory arrival tears down DetailPhotoFrame,
+        // the frame loses its @State thumbnail immediately.
+        thumbnails.image = nil
+        host.rootView = makeStrip(advisories: [p1: .best, p2: .soft])
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+
+        let updatedPixels = try captureWindowRegion(region, in: window, scale: 2)
+        #expect(updatedPixels.hasPixelClose(to: blueRGBA, tolerance: 35))
+        #expect(updatedPixels.hasPixelClose(to: darkGreen, tolerance: 45))
     }
 
     // MARK: - Accessibility & Localization
@@ -403,6 +534,203 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         }
     }
 
+    @Test func prepareGroupSharpnessResolvesRevisionsInsideAdmissionWithoutDuplicatingCurrent()
+        async throws
+    {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sharpURL = root.appendingPathComponent("sharp.jpg")
+        let softURL = root.appendingPathComponent("soft.jpg")
+        try Self.writePatternJPEG(to: softURL, kind: .uniformGray)
+
+        let folder = FolderIdentity(rawValue: "admission-group-test")
+        let sharp = try PhotoSet(folderID: folder, relativeFolderPath: "", jpegURL: sharpURL)
+        let soft = try PhotoSet(folderID: folder, relativeFolderPath: "", jpegURL: softURL)
+        let byID: [PhotoIdentity: PhotoSet] = [sharp.id: sharp, soft.id: soft]
+
+        let setLookupCounts = CounterBox()
+        let prefetchGate = PrefetchAdmissionGate()
+        let pipeline = DetailPipeline(
+            cache: DetailCache(),
+            reader: GroupPipelineReader(gate: GroupReadGate(heldURLs: [])),
+            sizes: GroupNativeSize()
+        )
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(
+                reader: DetailRegionSharpnessReading(details: pipeline)))
+        let source = PipelineDetailImages(
+            pipeline: pipeline,
+            set: { identity in
+                setLookupCounts.increment(identity)
+                return byID[identity]
+            },
+            admitted: DetailWorkAdmission(
+                image: { await $0() },
+                prefetch: { work in
+                    await prefetchGate.run {
+                        await work()
+                    }
+                },
+                sharpness: { await $0() }
+            ),
+            regionScheduler: scheduler
+        )
+        defer {
+            Task {
+                await source.closeRegionAnalysis()
+                await pipeline.close()
+            }
+        }
+
+        // Start prepareGroupSharpness BEFORE writing sharp.jpg to disk; revision resolution must
+        // happen inside admitted.prefetch rather than synchronously on the MainActor before admission.
+        let prepTask = Task {
+            await source.prepareGroupSharpness(
+                members: [sharp.id, soft.id],
+                current: sharp.id
+            )
+        }
+        try await eventually {
+            await prefetchGate.waiterCount == 1
+        }
+        try Self.writePatternJPEG(to: sharpURL, kind: .highContrastStripes)
+        await prefetchGate.release()
+
+        let preparation = await prepTask.value
+        #expect(preparation.keyToPhotoID.count == 2)
+        #expect(Set(preparation.keyToPhotoID.values) == [sharp.id, soft.id])
+        // Current member was part of `members` and must not be resolved twice.
+        #expect(setLookupCounts.count(for: sharp.id) == 1)
+        #expect(setLookupCounts.count(for: soft.id) == 1)
+    }
+
+    @Test func coordinatorRecomputesOnSameGroupMembershipChangeAndDropsStaleRevisionKeys()
+        async throws
+    {
+        // Part A: Same GroupID membership shrink recomputes immediately; expansion clears immediately
+        // instead of leaking advisories computed against the previous membership.
+        let folder = FolderIdentity(rawValue: "same-group-membership-test")
+        let pA = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "a")
+        let pB = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "b")
+        let pC = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "c")
+        let pD = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "d")
+        let groupID = GroupID(rawValue: "burst-mutable")
+
+        func makeGroup(_ ids: [PhotoIdentity]) -> ActiveBrowsingGroup {
+            ActiveBrowsingGroup(
+                group: BrowsingGroup(id: groupID, members: ids),
+                visibleMembers: ids.map {
+                    GridPhoto(id: $0, fileName: "\($0.stem).jpg", time: .unavailable)
+                },
+                representative: GridPhoto(
+                    id: ids[0], fileName: "\(ids[0].stem).jpg", time: .unavailable)
+            )
+        }
+
+        let stubSource = MutableGroupSharpnessSource(
+            scores: [pA: 120, pB: 80, pC: 30, pD: 20],
+            folder: folder
+        )
+        let coordinator = GroupSharpnessCoordinator()
+        await coordinator.sync(
+            source: stubSource,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: [pA, pB, pC],
+            current: pA
+        )
+        let groupABC = makeGroup([pA, pB, pC])
+        #expect(coordinator.advisories(for: groupABC) == [pA: .best, pB: .neutral, pC: .soft])
+
+        // Hold next preparation while shrinking [A, B, C] -> [B, C]: pB recomputes .neutral -> .best.
+        stubSource.holdNextPreparation = true
+        let shrinkTask = Task {
+            await coordinator.sync(
+                source: stubSource,
+                generation: 1,
+                groupID: groupID,
+                memberIDs: [pB, pC],
+                current: pB
+            )
+        }
+        try await eventually { stubSource.isWaitingInPreparation }
+        let groupBC = makeGroup([pB, pC])
+        #expect(coordinator.advisories(for: groupBC) == [pB: .best, pC: .soft])
+        stubSource.releaseHeldPreparation()
+        await shrinkTask.value
+
+        // Hold next preparation while adding uncached member D ([B, C] -> [B, C, D]): advisories clear.
+        stubSource.holdNextPreparation = true
+        let expandTask = Task {
+            await coordinator.sync(
+                source: stubSource,
+                generation: 1,
+                groupID: groupID,
+                memberIDs: [pB, pC, pD],
+                current: pB
+            )
+        }
+        try await eventually { stubSource.isWaitingInPreparation }
+        let groupBCD = makeGroup([pB, pC, pD])
+        #expect(coordinator.advisories(for: groupBCD).isEmpty)
+        stubSource.releaseHeldPreparation()
+        await expandTask.value
+        #expect(coordinator.advisories(for: groupBCD) == [pB: .best, pC: .soft, pD: .soft])
+
+        // Part B: Real scheduler pipeline — when a member's file revision changes and the refreshed
+        // key has no cached score yet, stale analysis for the previous key is dropped immediately.
+        let fixture = try SharpnessGroupFixture()
+        defer { fixture.remove() }
+        let sharp = try fixture.photo("sharp.jpg", kind: .highContrastStripes)
+        let soft = try fixture.photo("soft.jpg", kind: .uniformGray)
+        let env = fixture.makeEnvironment(photos: [sharp, soft])
+        defer { Task { await env.finish() } }
+
+        let realCoordinator = GroupSharpnessCoordinator()
+        await realCoordinator.sync(
+            source: env.source,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: [sharp.id, soft.id],
+            current: sharp.id
+        )
+        try await eventually {
+            realCoordinator.advisories[sharp.id] == .best
+                && realCoordinator.advisories[soft.id] == .soft
+        }
+
+        // Pause scheduler so the refreshed revision cannot finish yet, replace both files on disk,
+        // and re-sync same GroupID + members: stale prior advisories clear instead of surviving.
+        await env.scheduler.pause()
+        try Self.writePatternJPEG(
+            to: sharp.primary.url, kind: .uniformGray, timestamp: "2026:11:02 12:00:00")
+        try Self.writePatternJPEG(
+            to: soft.primary.url, kind: .highContrastStripes, timestamp: "2026:11:02 12:00:01")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(5)],
+            ofItemAtPath: sharp.primary.url.path)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(6)],
+            ofItemAtPath: soft.primary.url.path)
+
+        await realCoordinator.sync(
+            source: env.source,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: [sharp.id, soft.id],
+            current: soft.id
+        )
+        #expect(realCoordinator.advisories.isEmpty)
+
+        await env.scheduler.resume()
+        try await eventually {
+            realCoordinator.advisories[soft.id] == .best
+                && realCoordinator.advisories[sharp.id] == .soft
+        }
+    }
+
     // MARK: - FolderPreparationCoordinator Background Scheduling & Lifecycle
 
     @Test
@@ -556,7 +884,8 @@ struct GroupSharpnessBadgeAndSchedulingTests {
     private func renderedBadgePixels(
         advisory: GroupSharpnessAdvisory,
         size: GroupSharpnessBadge.Size = .standard,
-        theme: CloveTheme
+        theme: CloveTheme,
+        scale: CGFloat = 2
     ) throws -> LocalPixelBuffer {
         let view = ZStack {
             Color.clear
@@ -564,8 +893,9 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         }
         .frame(width: size.backingDimension, height: size.backingDimension)
         .environment(\.cloveTheme, theme)
+        .environment(\.displayScale, scale)
         let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
+        renderer.scale = scale
         let image = try #require(renderer.cgImage)
         return try rgbaPixels(from: image)
     }
@@ -685,6 +1015,18 @@ struct GroupSharpnessBadgeAndSchedulingTests {
                 context.fill(CGRect(x: x, y: 0, width: 8, height: height))
             }
         }
+        return context.makeImage()!
+    }
+
+    nonisolated fileprivate static func makeSolidImage(
+        width: Int, height: Int, r: CGFloat, g: CGFloat, b: CGFloat
+    ) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(red: r, green: g, blue: b, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage()!
     }
 }
@@ -927,6 +1269,137 @@ private actor GroupFaceGate {
 private struct GroupFaceDetector: FaceRegionDetecting {
     let gate: GroupFaceGate
     func detectFaces(on image: CGImage) async -> FaceDetectionOutcome { await gate.detect() }
+}
+
+@MainActor
+private final class ToggleableFrameThumbnails: GridThumbnailSource {
+    var image: CGImage?
+    init(image: CGImage?) { self.image = image }
+    func cachedThumbnail(for photo: PhotoIdentity) -> GridThumbnailOutcome? { nil }
+    func companions(for photo: PhotoIdentity) -> GridCompanions { GridCompanions() }
+    func thumbnail(for photo: PhotoIdentity, priority: GridThumbnailPriority) async
+        -> GridThumbnailOutcome
+    {
+        image.map { .image($0) } ?? .unavailable
+    }
+}
+
+private final class CounterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [PhotoIdentity: Int] = [:]
+
+    func increment(_ id: PhotoIdentity) {
+        lock.lock()
+        counts[id, default: 0] += 1
+        lock.unlock()
+    }
+
+    func count(for id: PhotoIdentity) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return counts[id, default: 0]
+    }
+}
+
+private actor PrefetchAdmissionGate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isReleased = false
+
+    var waiterCount: Int { waiters.count }
+
+    func run(_ body: @Sendable () async -> Void) async {
+        if !isReleased {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        await body()
+    }
+
+    func release() {
+        isReleased = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
+}
+
+@MainActor
+private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
+    private let scores: [PhotoIdentity: Double]
+    private let folder: FolderIdentity
+    var holdNextPreparation = false
+    private(set) var isWaitingInPreparation = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    init(scores: [PhotoIdentity: Double], folder: FolderIdentity) {
+        self.scores = scores
+        self.folder = folder
+    }
+
+    func analyzeRegions(
+        for photo: PhotoIdentity,
+        group: [PhotoIdentity],
+        nearby: [PhotoIdentity],
+        onAutofocus: @escaping @Sendable (RegionSharpnessPathResult) -> Void
+    ) async -> RegionSharpnessAnalysis? { nil }
+
+    func prepareGroupSharpness(
+        members: [PhotoIdentity],
+        current: PhotoIdentity?
+    ) async -> DetailGroupSharpnessPreparation {
+        if holdNextPreparation {
+            holdNextPreparation = false
+            isWaitingInPreparation = true
+            await withCheckedContinuation { waiter = $0 }
+            isWaitingInPreparation = false
+        }
+        guard members.count >= 2 else { return .empty }
+        var keyToPhotoID: [SharpnessResultKey: PhotoIdentity] = [:]
+        var analyses: [PhotoIdentity: RegionSharpnessAnalysis] = [:]
+        for id in members {
+            guard let score = scores[id] else { continue }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(folder.rawValue)-\(id.stem).jpg")
+            let revision = ThumbnailRevision(size: 100, modificationTime: .distantPast)
+            let key = SharpnessResultKey(
+                folderSession: folder.rawValue,
+                photo: url,
+                revision: revision,
+                parametersVersion: 1,
+                mode: .scored
+            )
+            keyToPhotoID[key] = id
+            analyses[id] = RegionSharpnessAnalysis(
+                autofocus: .unavailable(
+                    .noAutofocusMetadata(
+                        AutofocusMetadataEvidence(
+                            inspected: [], cameraMake: "Test", exifOrientation: 1)
+                    )),
+                faces: .regions([
+                    RegionSharpnessEvidence(
+                        kind: .face,
+                        groupIndex: 0,
+                        region: NormalizedRegion(x: 0.3, y: 0.2, width: 0.3, height: 0.4),
+                        score: RegionSharpnessScore(
+                            tenengradMeanSquare: score, sampledPixels: 64, sampledWidth: 8,
+                            sampledHeight: 8),
+                        unavailableBecause: nil)
+                ]),
+                acquisitionFailure: nil,
+                timings: RegionSharpnessTimings()
+            )
+        }
+        return DetailGroupSharpnessPreparation(
+            analyses: analyses,
+            keyToPhotoID: keyToPhotoID,
+            urlsByPhotoID: [:],
+            expectsSchedulerUpdates: false
+        )
+    }
+
+    func releaseHeldPreparation() {
+        waiter?.resume()
+        waiter = nil
+    }
 }
 
 private final class EarlyAutofocusRecorder: @unchecked Sendable {

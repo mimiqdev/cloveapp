@@ -126,7 +126,12 @@ struct DetailPhotoFrame: View {
     }
 
     @ViewBuilder private var groupSharpnessOverlay: some View {
-        Group {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(
+                    width: groupSharpnessBadgeSize.backingDimension,
+                    height: groupSharpnessBadgeSize.backingDimension
+                )
             if let visibleGroupSharpnessAdvisory {
                 GroupSharpnessBadge(
                     advisory: visibleGroupSharpnessAdvisory,
@@ -140,9 +145,9 @@ struct DetailPhotoFrame: View {
 
     /// The photo's grid thumbnail, or the empty frame while it loads or fails.
     @ViewBuilder private var pixels: some View {
-        if let image = resolvedThumbnail {
+        if let thumbnail {
             Image(
-                decorative: PhotoDisplayOrientation(photo: photo).orientedImage(image),
+                decorative: PhotoDisplayOrientation(photo: photo).orientedImage(thumbnail),
                 scale: 1
             )
             .resizable()
@@ -150,14 +155,6 @@ struct DetailPhotoFrame: View {
         } else {
             Rectangle().fill(Color.clove.surface.card)
         }
-    }
-
-    private var resolvedThumbnail: CGImage? {
-        if let thumbnail { return thumbnail }
-        if case .image(let cached) = thumbnails.cachedThumbnail(for: photo.id) {
-            return cached
-        }
-        return nil
     }
 
     /// The rating and Reject the photo carries, over its thumbnail (PRD In-group culling, layout).

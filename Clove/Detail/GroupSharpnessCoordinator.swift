@@ -10,6 +10,11 @@ final class GroupSharpnessCoordinator {
     private static let maxTransientRetries = 3
     private static let transientRetryDelay: Duration = .milliseconds(80)
 
+    private struct StoredAnalysis {
+        let key: SharpnessResultKey?
+        let analysis: RegionSharpnessAnalysis
+    }
+
     private(set) var advisories: [PhotoIdentity: GroupSharpnessAdvisory] = [:]
 
     @ObservationIgnored private weak var activeSource: (any DetailRegionSharpnessSource)?
@@ -21,8 +26,7 @@ final class GroupSharpnessCoordinator {
 
     @ObservationIgnored private var keyToPhotoID: [SharpnessResultKey: PhotoIdentity] = [:]
     @ObservationIgnored private var urlsByPhotoID: [PhotoIdentity: Set<URL>] = [:]
-    @ObservationIgnored private var analysesByPhotoID: [PhotoIdentity: RegionSharpnessAnalysis] =
-        [:]
+    @ObservationIgnored private var storedAnalysesByPhotoID: [PhotoIdentity: StoredAnalysis] = [:]
     @ObservationIgnored private var expectsSchedulerUpdates = false
 
     @ObservationIgnored private var requestSequence: UInt64 = 0
@@ -42,7 +46,7 @@ final class GroupSharpnessCoordinator {
     {
         guard let expandedGroup,
             expandedGroup.id == activeGroupID,
-            expandedGroup.visibleMembers.map(\.id) == activeMembers
+            Self.deduplicated(expandedGroup.visibleMembers.map(\.id)) == activeMembers
         else {
             return [:]
         }
@@ -63,7 +67,7 @@ final class GroupSharpnessCoordinator {
         activeCurrent = nil
         keyToPhotoID = [:]
         urlsByPhotoID = [:]
-        analysesByPhotoID = [:]
+        storedAnalysesByPhotoID = [:]
         expectsSchedulerUpdates = false
         transientRetryCount = 0
         isPreparing = false
@@ -110,17 +114,28 @@ final class GroupSharpnessCoordinator {
         }
 
         let groupChanged = activeGroupID != groupID || sourceChanged
+        let membersChanged = !groupChanged && activeMembers != uniqueMembers
+        let currentChanged = !groupChanged && !membersChanged && activeCurrent != current
+
         if groupChanged {
             retryTask?.cancel()
             retryTask = nil
             transientRetryCount = 0
-            analysesByPhotoID = [:]
+            storedAnalysesByPhotoID = [:]
             keyToPhotoID = [:]
             urlsByPhotoID = [:]
             advisories = [:]
-        } else if activeMembers != uniqueMembers || activeCurrent != current {
+        } else if membersChanged {
             let memberSet = Set(uniqueMembers)
-            analysesByPhotoID = analysesByPhotoID.filter { memberSet.contains($0.key) }
+            storedAnalysesByPhotoID = storedAnalysesByPhotoID.filter {
+                memberSet.contains($0.key)
+            }
+            keyToPhotoID = keyToPhotoID.filter { memberSet.contains($0.value) }
+            urlsByPhotoID = urlsByPhotoID.filter { memberSet.contains($0.key) }
+            retryTask?.cancel()
+            retryTask = nil
+            transientRetryCount = 0
+        } else if currentChanged {
             retryTask?.cancel()
             retryTask = nil
             transientRetryCount = 0
@@ -132,6 +147,9 @@ final class GroupSharpnessCoordinator {
         activeGroupID = groupID
         activeMembers = uniqueMembers
         activeCurrent = current
+        if membersChanged {
+            evaluateComparison()
+        }
         isPreparing = true
         bufferedEvents.removeAll()
 
@@ -141,8 +159,15 @@ final class GroupSharpnessCoordinator {
                 requestSequence == sequence,
                 activeSourceID == incomingSourceID,
                 activeGeneration == generation,
-                activeGroupID == groupID
-            else { return }
+                activeGroupID == groupID,
+                activeMembers == uniqueMembers
+            else {
+                if requestSequence == sequence {
+                    isPreparing = false
+                    bufferedEvents.removeAll()
+                }
+                return
+            }
 
             eventTask = Task { @MainActor [weak self] in
                 for await event in stream {
@@ -202,7 +227,7 @@ final class GroupSharpnessCoordinator {
         case .settled(let key, _, let analysis):
             guard key.mode == .scored, let photoID = keyToPhotoID[key] else { return }
             if let analysis {
-                analysesByPhotoID[photoID] = analysis
+                storedAnalysesByPhotoID[photoID] = StoredAnalysis(key: key, analysis: analysis)
                 let single = GroupSharpnessComparison.evaluate(
                     orderedPhotoIDs: [photoID],
                     analyses: [photoID: analysis]
@@ -212,7 +237,7 @@ final class GroupSharpnessCoordinator {
                     scheduleTransientRetryIfNeeded()
                 }
             } else {
-                analysesByPhotoID.removeValue(forKey: photoID)
+                storedAnalysesByPhotoID.removeValue(forKey: photoID)
                 evaluateComparison()
                 scheduleTransientRetryIfNeeded()
             }
@@ -222,7 +247,7 @@ final class GroupSharpnessCoordinator {
             let invalidatedURLs = Set(sources)
             var didInvalidateActiveMember = false
             for (photoID, urls) in urlsByPhotoID where !urls.isDisjoint(with: invalidatedURLs) {
-                analysesByPhotoID.removeValue(forKey: photoID)
+                storedAnalysesByPhotoID.removeValue(forKey: photoID)
                 didInvalidateActiveMember = true
             }
             guard didInvalidateActiveMember else { return }
@@ -239,7 +264,7 @@ final class GroupSharpnessCoordinator {
         }
         let comparison = GroupSharpnessComparison.evaluate(
             orderedPhotoIDs: activeMembers,
-            analyses: analysesByPhotoID
+            analyses: storedAnalysesByPhotoID.mapValues(\.analysis)
         )
         guard comparison.isComplete else {
             advisories = [:]
@@ -312,9 +337,27 @@ final class GroupSharpnessCoordinator {
         keyToPhotoID = preparation.keyToPhotoID
         urlsByPhotoID = preparation.urlsByPhotoID
         expectsSchedulerUpdates = preparation.expectsSchedulerUpdates
-        analysesByPhotoID = analysesByPhotoID.filter { allowedMembers.contains($0.key) }
+
+        var expectedKeyByPhotoID: [PhotoIdentity: SharpnessResultKey] = [:]
+        expectedKeyByPhotoID.reserveCapacity(preparation.keyToPhotoID.count)
+        for (key, photoID) in preparation.keyToPhotoID where allowedMembers.contains(photoID) {
+            expectedKeyByPhotoID[photoID] = key
+        }
+
+        storedAnalysesByPhotoID = storedAnalysesByPhotoID.filter { photoID, stored in
+            guard allowedMembers.contains(photoID),
+                let storedKey = stored.key,
+                let expectedKey = expectedKeyByPhotoID[photoID]
+            else {
+                return false
+            }
+            return storedKey == expectedKey
+        }
         for (photoID, analysis) in preparation.analyses where allowedMembers.contains(photoID) {
-            analysesByPhotoID[photoID] = analysis
+            storedAnalysesByPhotoID[photoID] = StoredAnalysis(
+                key: expectedKeyByPhotoID[photoID],
+                analysis: analysis
+            )
         }
         isPreparing = false
         let replayed = bufferedEvents
@@ -338,7 +381,7 @@ final class GroupSharpnessCoordinator {
         activeCurrent = nil
         keyToPhotoID = [:]
         urlsByPhotoID = [:]
-        analysesByPhotoID = [:]
+        storedAnalysesByPhotoID = [:]
         expectsSchedulerUpdates = false
         transientRetryCount = 0
         isPreparing = false

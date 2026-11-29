@@ -887,7 +887,7 @@ struct DetailFilmstrip: View {
             .scaleEffect(x: scaleX, y: 1, anchor: .center)
         }
         .buttonStyle(.plain)
-        .modifier(OptionalHelpModifier(text: advisoryTooltip))
+        .help(Text(advisoryTooltip ?? ""))
         .id(cellID)
         .accessibilityValue(accessibilitySummary)
         .accessibilityAddTraits(photo.id == current ? [.isSelected] : [])
@@ -1041,17 +1041,4 @@ private struct FilmstripGridPickerDismissTrigger: Equatable {
     let usesVerticalToolbar: Bool
     let hasFoldRegion: Bool
     let externalToken: Int
-}
-
-private struct OptionalHelpModifier: ViewModifier {
-    let text: String?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let text {
-            content.help(text)
-        } else {
-            content
-        }
-    }
 }
