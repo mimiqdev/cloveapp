@@ -61,8 +61,13 @@ final class GroupSharpnessCoordinator {
         generation: Int,
         groupID: GroupID?,
         memberIDs: [PhotoIdentity],
-        current: PhotoIdentity?
+        current: PhotoIdentity?,
+        enabled: Bool = true
     ) async {
+        guard enabled else {
+            clearSession()
+            return
+        }
         let uniqueMembers = Self.deduplicated(memberIDs)
         guard let source, let groupID, uniqueMembers.count >= 2 else {
             clearSession()

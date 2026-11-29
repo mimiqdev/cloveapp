@@ -85,6 +85,9 @@ final class FolderLibrarySession: FolderLibrary {
     /// what the store says then, not by what this library was created with.
     private let similarGroupsEnabled: @MainActor () -> Bool
 
+    /// Whether opt-in Group sharpness hints are enabled, read on open and on settings updates.
+    private let groupSharpnessHintsEnabled: @MainActor () -> Bool
+
     /// Active grouping thresholds (time window and sensitivity), read each time grouping runs.
     private let groupingThresholds: @MainActor () -> GroupingThresholds
 
@@ -192,6 +195,7 @@ final class FolderLibrarySession: FolderLibrary {
             .defaultFolderName
         },
         similarGroupsEnabled: @escaping @MainActor () -> Bool = { true },
+        groupSharpnessHintsEnabled: @escaping @MainActor () -> Bool = { false },
         groupingThresholds: @escaping @MainActor () -> GroupingThresholds = { .standard }
     ) {
         self.stores = stores
@@ -200,6 +204,7 @@ final class FolderLibrarySession: FolderLibrary {
         self.photosSaver = photosSaver
         self.rejectsFolderName = rejectsFolderName
         self.similarGroupsEnabled = similarGroupsEnabled
+        self.groupSharpnessHintsEnabled = groupSharpnessHintsEnabled
         self.groupingThresholds = groupingThresholds
         let (stream, continuation) = AsyncStream.makeStream(of: FolderLibraryUpdate.self)
         updates = stream
@@ -835,6 +840,7 @@ final class FolderLibrarySession: FolderLibrary {
             thumbnailCache: caches?.thumbnails,
             thumbnailPipeline: thumbnailPipeline,
             regionScheduler: sharpnessScheduler,
+            groupSharpnessHintsEnabled: similarGroupsEnabled() && groupSharpnessHintsEnabled(),
             publish: { [weak self] status in
                 guard let self, status.generation == self.scanGeneration else { return }
                 self.publish(.preparation(status))
@@ -1804,6 +1810,8 @@ final class FolderLibrarySession: FolderLibrary {
         if enabled && thresholds.useVisualSimilarity {
             await resumeAfterMemoryPressure()
         }
+        await preparationCoordinator?.setGroupSharpnessHintsEnabled(
+            enabled && groupSharpnessHintsEnabled())
         await grouping?.setEnabled(enabled, photos: store.groupingPhotos, thresholds: thresholds)
     }
 
@@ -1813,6 +1821,12 @@ final class FolderLibrarySession: FolderLibrary {
             await resumeAfterMemoryPressure()
         }
         await grouping?.setThresholds(thresholds, photos: store.groupingPhotos)
+    }
+
+    /// Applies the Group sharpness hints setting to the open folder's background preparation.
+    func setGroupSharpnessHintsEnabled(_ enabled: Bool) async {
+        await preparationCoordinator?.setGroupSharpnessHintsEnabled(
+            enabled && similarGroupsEnabled())
     }
 
     // MARK: - Memory pressure

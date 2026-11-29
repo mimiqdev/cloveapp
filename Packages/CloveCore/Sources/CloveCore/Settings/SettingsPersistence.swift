@@ -18,6 +18,7 @@ enum SettingsKey: String, CaseIterable {
     case rejectsFolderName = "rejects.folderName"
     case moveRejects = "rejects.moveEnabled"
     case similarGroups = "groups.similarEnabled"
+    case groupSharpnessHints = "groups.sharpnessHintsEnabled"
     case groupingSensitivity = "groups.sensitivity"
     case groupingTimeWindow = "groups.timeWindow"
     case appearanceMode = "appearance.mode"
@@ -70,6 +71,8 @@ public struct SettingsPersistence: Sendable {
             rejectsFolderName: rejectsFolderName() ?? defaults.rejectsFolderName,
             moveRejectsEnabled: boolean(.moveRejects) ?? defaults.moveRejectsEnabled,
             similarGroupsEnabled: boolean(.similarGroups) ?? defaults.similarGroupsEnabled,
+            groupSharpnessHintsEnabled: boolean(.groupSharpnessHints)
+                ?? defaults.groupSharpnessHintsEnabled,
             groupingSensitivity: rawValue(.groupingSensitivity) ?? defaults.groupingSensitivity,
             groupingTimeWindow: rawValue(.groupingTimeWindow) ?? defaults.groupingTimeWindow,
             appearance: loadAppearance(defaults: defaults.appearance),
@@ -93,6 +96,7 @@ public struct SettingsPersistence: Sendable {
         setText(settings.rejectsFolderName.rawValue, .rejectsFolderName)
         setBoolean(settings.moveRejectsEnabled, .moveRejects)
         setBoolean(settings.similarGroupsEnabled, .similarGroups)
+        setBoolean(settings.groupSharpnessHintsEnabled, .groupSharpnessHints)
         setText(settings.groupingSensitivity.rawValue, .groupingSensitivity)
         setText(settings.groupingTimeWindow.rawValue, .groupingTimeWindow)
         setText(settings.appearance.mode.rawValue, .appearanceMode)

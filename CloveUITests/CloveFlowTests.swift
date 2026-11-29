@@ -24,8 +24,44 @@ final class CloveFlowTests: XCTestCase {
         name.expectLabel("MMQ02696.ARW")
         XCTAssertEqual(stack.value as? String, "Unmarked")
         stack.tapWhenReady()
+
         let best = app.clove("detail.filmstrip.mmq02696")
         let soft = app.clove("detail.filmstrip.mmq02698")
+        expectUI("Default-OFF hides sharper advisory") { best.value as? String == "Unmarked" }
+        XCTAssertEqual(app.clove("detail.filmstrip.mmq02697").value as? String, "Unmarked")
+        XCTAssertEqual(soft.value as? String, "Unmarked")
+
+        app.clove("nav.back").tapWhenReady()
+        app.clove("grid.more").tapWhenReady()
+        app.buttons["Settings"].firstMatch.tapWhenReady()
+        app.clove("settings.category.browsing").tapWhenReady()
+        let hintsToggle = app.switches["clove.settings.groupSharpnessHintsEnabled"]
+        expectUI("Group sharpness hints defaults to OFF") {
+            hintsToggle.exists && hintsToggle.isHittable && (hintsToggle.value as? String) == "0"
+        }
+        let nestedSwitch = hintsToggle.switches.firstMatch
+        if nestedSwitch.exists {
+            nestedSwitch.tapWhenReady()
+        } else {
+            let width = max(1, hintsToggle.frame.width)
+            let dx = max(0.85, (width - 40) / width)
+            hintsToggle.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)).tap()
+        }
+        expectUI("Group sharpness hints toggles ON") { (hintsToggle.value as? String) == "1" }
+        if !app.clove("nav.back").exists {
+            app.navigationBars.buttons.firstMatch.tapWhenReady()
+        }
+        app.clove("nav.back").tapWhenReady()
+
+        app.clove("grid.photo.mmq02695").tapWhenReady()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            app.clove("detail.gridToggle").tapWhenReady()
+        }
+        name.expectLabel("MMQ02695.ARW")
+        stack.tapWhenReady()
+        name.expectLabel("MMQ02696.ARW")
+        stack.tapWhenReady()
+
         let softer = "Unmarked · Softer in group"
         let sharper = "Unmarked · Sharper in group"
         expectUI("Sharper member receives its advisory") { best.value as? String == sharper }

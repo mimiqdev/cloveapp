@@ -16,6 +16,7 @@ import CloveCore
             "rejectsFolderName",
             "moveRejectsEnabled",
             "similarGroupsEnabled",
+            "groupSharpnessHintsEnabled",
             "groupingSensitivity",
             "groupingTimeWindow",
             "appearance",

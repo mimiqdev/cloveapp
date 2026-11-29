@@ -574,6 +574,16 @@ struct AppLocalizationTests {
             AppLocalization.string("Similarity sensitivity", language: .traditionalChinese)
                 == "相似度靈敏度")
 
+        #expect(
+            AppLocalization.string("Group sharpness hints", language: .english)
+                == "Group sharpness hints")
+        #expect(
+            AppLocalization.string("Group sharpness hints", language: .simplifiedChinese)
+                == "组内清晰度提示")
+        #expect(
+            AppLocalization.string("Group sharpness hints", language: .traditionalChinese)
+                == "組內清晰度提示")
+
         #expect(AppLocalization.groupingSensitivityTitle(.tight, language: .english) == "Tight")
         #expect(
             AppLocalization.groupingSensitivityTitle(.tight, language: .simplifiedChinese) == "严格")

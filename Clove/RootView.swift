@@ -93,6 +93,9 @@ struct RootView: View {
                 .onChange(of: settings.settings.groupingThresholds) { _, thresholds in
                     Task { await browsing.setGroupingThresholds(thresholds) }
                 }
+                .onChange(of: settings.settings.groupSharpnessHintsEnabled) { _, enabled in
+                    Task { await browsing.setGroupSharpnessHintsEnabled(enabled) }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     // G1 folder access watches with presenters plus a 500 ms foreground poll, so
                     // a scene that comes back asks at once instead of waiting one interval to

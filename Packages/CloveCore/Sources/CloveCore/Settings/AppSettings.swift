@@ -67,6 +67,10 @@ public struct AppSettings: Hashable, Sendable {
     /// Whether similar groups are offered (PRD Similar groups and P0-11); on by default.
     public var similarGroupsEnabled: Bool
 
+    /// Whether Group Focus background sharpness scoring and filmstrip hints are enabled;
+    /// off by default so background scoring stays opt-in.
+    public var groupSharpnessHintsEnabled: Bool
+
     /// How aggressively visual similarity splits time-adjacent photos into separate groups;
     /// `.standard` by default.
     public var groupingSensitivity: GroupingSensitivity
@@ -96,6 +100,7 @@ public struct AppSettings: Hashable, Sendable {
         rejectsFolderName: RejectsFolderName = .defaultFolderName,
         moveRejectsEnabled: Bool = true,
         similarGroupsEnabled: Bool = true,
+        groupSharpnessHintsEnabled: Bool = false,
         groupingSensitivity: GroupingSensitivity = .standard,
         groupingTimeWindow: GroupingTimeWindow = .twoSeconds,
         appearance: AppearanceChoice = AppearanceChoice(),
@@ -112,6 +117,7 @@ public struct AppSettings: Hashable, Sendable {
         self.rejectsFolderName = rejectsFolderName
         self.moveRejectsEnabled = moveRejectsEnabled
         self.similarGroupsEnabled = similarGroupsEnabled
+        self.groupSharpnessHintsEnabled = groupSharpnessHintsEnabled
         self.groupingSensitivity = groupingSensitivity
         self.groupingTimeWindow = groupingTimeWindow
         self.appearance = appearance

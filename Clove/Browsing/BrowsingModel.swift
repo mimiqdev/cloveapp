@@ -709,6 +709,11 @@ final class BrowsingModel {
         await library.setGroupingThresholds(thresholds)
     }
 
+    /// Applies the Group sharpness hints setting to the open folder's background preparation.
+    func setGroupSharpnessHintsEnabled(_ enabled: Bool) async {
+        await library.setGroupSharpnessHintsEnabled(enabled)
+    }
+
     // MARK: - In-group culling
 
     /// Snapshots the allowed changes from shown marks, submits one finishing action, and returns

@@ -106,6 +106,7 @@ struct SettingsAdaptiveTests {
             $0.doubleTap = .zoomToTapPoint
             $0.appearance = AppearanceChoice(mode: .dark, family: .nord)
             $0.similarGroupsEnabled = false
+            $0.groupSharpnessHintsEnabled = true
             $0.groupingSensitivity = .timeOnly
             $0.groupingTimeWindow = .tenSeconds
         }
@@ -117,6 +118,7 @@ struct SettingsAdaptiveTests {
         #expect(store.settings == AppSettings())
         #expect(store.settings.appearance == AppearanceChoice(mode: .system, family: .default))
         #expect(store.settings.similarGroupsEnabled)
+        #expect(!store.settings.groupSharpnessHintsEnabled)
         #expect(store.settings.groupingSensitivity == .standard)
         #expect(store.settings.groupingTimeWindow == .twoSeconds)
         #expect(!store.settings.confirmBatchActions)
@@ -189,6 +191,25 @@ struct SettingsAdaptiveTests {
         store.update { $0.similarGroupsEnabled = true }
         #expect(store.settings.groupingTimeWindow == .fiveSeconds)
         #expect(store.settings.groupingSensitivity == .loose)
+    }
+
+    @Test func groupSharpnessHintsDefaultsFalsePersistsAndResets() {
+        let storage = SampleSettingsStorage()
+        let persistence = SettingsPersistence(storage: storage)
+        let store = SettingsStore(
+            persistence: persistence,
+            rememberedAdvanceStorage: storage,
+            physicalMemory: 8 * 1024 * 1024 * 1024)
+
+        #expect(!store.settings.groupSharpnessHintsEnabled)
+
+        store.update { $0.groupSharpnessHintsEnabled = true }
+        #expect(store.settings.groupSharpnessHintsEnabled)
+        #expect(persistence.load().groupSharpnessHintsEnabled)
+
+        store.resetToDefaults()
+        #expect(!store.settings.groupSharpnessHintsEnabled)
+        #expect(!persistence.load().groupSharpnessHintsEnabled)
     }
 
     @Test func independentAppearanceModeAndFamilyUpdatesPersistAndReset() {

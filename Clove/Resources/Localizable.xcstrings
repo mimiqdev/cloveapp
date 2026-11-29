@@ -4347,6 +4347,28 @@
         }
       }
     },
+    "Group sharpness hints": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group sharpness hints"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组内清晰度提示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "組內清晰度提示"
+          }
+        }
+      }
+    },
     "Groups": {
       "localizations": {
         "en": {

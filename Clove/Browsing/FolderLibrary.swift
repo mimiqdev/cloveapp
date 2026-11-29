@@ -124,6 +124,12 @@ protocol FolderLibrary: AnyObject {
     /// persistence stays with the settings store. A library that cannot group ignores it.
     func setGroupingThresholds(_ thresholds: GroupingThresholds) async
 
+    /// Applies the Group sharpness hints opt-in setting to the open folder.
+    ///
+    /// Enabling queues background `.scored` analysis for known similar groups; disabling stops
+    /// background `.scored` work cleanly. A library without background preparation ignores it.
+    func setGroupSharpnessHintsEnabled(_ enabled: Bool) async
+
     /// The grid's window on the folder's files: preview pixels and companion badges by identity
     /// (PRD P0-03, G1 preview row).
     ///
@@ -420,6 +426,8 @@ extension FolderLibrary {
     func setSimilarGroupsEnabled(_ enabled: Bool) async {}
 
     func setGroupingThresholds(_ thresholds: GroupingThresholds) async {}
+
+    func setGroupSharpnessHintsEnabled(_ enabled: Bool) async {}
 
     /// The reason a library with no folder access gives, which asks for the folder again
     /// (PRD P0-02).

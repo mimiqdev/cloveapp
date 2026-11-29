@@ -31,6 +31,7 @@ enum FolderLibraryLaunch {
             },
             rejectsFolderName: { settings.settings.rejectsFolderName },
             similarGroupsEnabled: { settings.settings.similarGroupsEnabled },
+            groupSharpnessHintsEnabled: { settings.settings.groupSharpnessHintsEnabled },
             groupingThresholds: { settings.settings.groupingThresholds })
     }
 }

@@ -150,6 +150,7 @@ public actor RegionSharpnessScheduler {
     private var closed = false
     private var invalidationEpoch: UInt64 = 0
     private var groupFocusEpoch: UInt64 = 0
+    private var modeCancellationEpoch: [SharpnessAnalysisMode: UInt64] = [:]
     private var latestInvalidationEpoch: [URL: UInt64] = [:]
     private var eventContinuations: [UUID: AsyncStream<SharpnessSchedulerEvent>.Continuation] = [:]
 
@@ -291,6 +292,7 @@ public actor RegionSharpnessScheduler {
             return
         }
         let epoch = invalidationEpoch
+        let cancelEpoch = modeCancellationEpoch[mode, default: 0]
         let resultsStore = results
         let version = parametersVersion
         let loaded = await withTaskExecutorPreference(ImageWorkExecutor.current) {
@@ -299,7 +301,10 @@ public actor RegionSharpnessScheduler {
                 return (request, resultsStore.diskAnalysis(for: key))
             }
         }
-        guard !closed else { return }
+        guard !closed, !Task.isCancelled, modeCancellationEpoch[mode, default: 0] == cancelEpoch
+        else {
+            return
+        }
         for (request, diskAnalysis) in loaded {
             if wasInvalidated(request, since: epoch) { continue }
             let key = resultKey(for: request, mode: mode)
@@ -641,6 +646,19 @@ public actor RegionSharpnessScheduler {
             drop(key: key)
         }
         emit(.invalidated(sources: Array(files)))
+        pump()
+    }
+
+    /// Cancels queued and running jobs for `mode` without discarding already cached results.
+    public func cancelWork(mode: SharpnessAnalysisMode) {
+        guard !closed else { return }
+        modeCancellationEpoch[mode, default: 0] &+= 1
+        if mode == .scored {
+            groupFocusEpoch &+= 1
+        }
+        for key in Array(jobs.keys) where key.mode == mode {
+            drop(key: key)
+        }
         pump()
     }
 
