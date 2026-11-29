@@ -42,6 +42,7 @@ final class GroupSharpnessCoordinator {
     @ObservationIgnored private var expectsSchedulerUpdates = false
 
     @ObservationIgnored private var requestSequence: UInt64 = 0
+    @ObservationIgnored private var preparationToken: UInt64 = 0
     @ObservationIgnored private var transientRetryCount = 0
     @ObservationIgnored private var isPreparing = false
     @ObservationIgnored private var bufferedEvents: [SharpnessSchedulerEvent] = []
@@ -83,8 +84,7 @@ final class GroupSharpnessCoordinator {
         storedAnalysesByPhotoID = [:]
         expectsSchedulerUpdates = false
         transientRetryCount = 0
-        isPreparing = false
-        bufferedEvents.removeAll()
+        invalidateInFlightPreparations()
         clearPublishedComparison()
 
         if let source {
@@ -161,8 +161,7 @@ final class GroupSharpnessCoordinator {
         activeGroupID = groupID
         activeMembers = uniqueMembers
         activeCurrent = current
-        isPreparing = true
-        bufferedEvents.removeAll()
+        let prepToken = beginPreparation()
 
         if eventTask == nil {
             let stream = await source.groupSharpnessEvents()
@@ -171,12 +170,10 @@ final class GroupSharpnessCoordinator {
                 activeSourceID == incomingSourceID,
                 activeGeneration == generation,
                 activeGroupID == groupID,
-                activeMembers == uniqueMembers
+                activeMembers == uniqueMembers,
+                preparationToken == prepToken
             else {
-                if requestSequence == sequence {
-                    isPreparing = false
-                    bufferedEvents.removeAll()
-                }
+                clearPreparationIfCurrent(prepToken)
                 return
             }
 
@@ -199,12 +196,10 @@ final class GroupSharpnessCoordinator {
             activeSourceID == incomingSourceID,
             activeGeneration == generation,
             activeGroupID == groupID,
-            activeMembers == uniqueMembers
+            activeMembers == uniqueMembers,
+            preparationToken == prepToken
         else {
-            if requestSequence == sequence {
-                isPreparing = false
-                bufferedEvents.removeAll()
-            }
+            clearPreparationIfCurrent(prepToken)
             return
         }
 
@@ -212,6 +207,7 @@ final class GroupSharpnessCoordinator {
             preparation,
             sourceID: incomingSourceID,
             generation: generation,
+            token: prepToken,
             allowedMembers: Set(uniqueMembers)
         )
     }
@@ -332,23 +328,17 @@ final class GroupSharpnessCoordinator {
                 self.activeMembers == members
             else { return }
 
-            self.isPreparing = true
-            self.bufferedEvents.removeAll()
+            let prepToken = self.beginPreparation()
             let preparation = await source.prepareGroupSharpness(
                 members: members, current: current)
             guard !Task.isCancelled,
                 self.activeSourceID == sourceID,
                 self.activeGeneration == generation,
                 self.activeGroupID == groupID,
-                self.activeMembers == members
+                self.activeMembers == members,
+                self.preparationToken == prepToken
             else {
-                if self.activeSourceID == sourceID,
-                    self.activeGeneration == generation,
-                    self.activeGroupID == groupID
-                {
-                    self.isPreparing = false
-                    self.bufferedEvents.removeAll()
-                }
+                self.clearPreparationIfCurrent(prepToken)
                 return
             }
 
@@ -356,17 +346,39 @@ final class GroupSharpnessCoordinator {
                 preparation,
                 sourceID: sourceID,
                 generation: generation,
+                token: prepToken,
                 allowedMembers: Set(members)
             )
         }
+    }
+
+    private func beginPreparation() -> UInt64 {
+        preparationToken &+= 1
+        isPreparing = true
+        bufferedEvents.removeAll()
+        return preparationToken
+    }
+
+    private func clearPreparationIfCurrent(_ token: UInt64) {
+        guard preparationToken == token else { return }
+        isPreparing = false
+        bufferedEvents.removeAll()
+    }
+
+    private func invalidateInFlightPreparations() {
+        preparationToken &+= 1
+        isPreparing = false
+        bufferedEvents.removeAll()
     }
 
     private func applyPreparation(
         _ preparation: DetailGroupSharpnessPreparation,
         sourceID: ObjectIdentifier,
         generation: Int,
+        token: UInt64,
         allowedMembers: Set<PhotoIdentity>
     ) {
+        guard preparationToken == token else { return }
         keyToPhotoID = preparation.keyToPhotoID
         urlsByPhotoID = preparation.urlsByPhotoID
         expectsSchedulerUpdates = preparation.expectsSchedulerUpdates
@@ -417,8 +429,7 @@ final class GroupSharpnessCoordinator {
         storedAnalysesByPhotoID = [:]
         expectsSchedulerUpdates = false
         transientRetryCount = 0
-        isPreparing = false
-        bufferedEvents.removeAll()
+        invalidateInFlightPreparations()
         clearPublishedComparison()
     }
 

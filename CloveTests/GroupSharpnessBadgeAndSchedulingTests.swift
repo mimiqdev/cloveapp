@@ -759,6 +759,97 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         }
     }
 
+    @Test
+    func
+        cancelledOverlappingRetryPreparationDuringSameIDShrinkKeepsPreparingGuardedAgainstStaleEvents()
+        async throws
+    {
+        let folder = FolderIdentity(rawValue: "retry-overlap-shrink-test")
+        let pA = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "a")
+        let pB = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "b")
+        let pC = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "c")
+        let groupID = GroupID(rawValue: "burst-retry-overlap")
+
+        func makeGroup(_ ids: [PhotoIdentity]) -> ActiveBrowsingGroup {
+            ActiveBrowsingGroup(
+                group: BrowsingGroup(id: groupID, members: ids),
+                visibleMembers: ids.map {
+                    GridPhoto(id: $0, fileName: "\($0.stem).jpg", time: .unavailable)
+                },
+                representative: GridPhoto(
+                    id: ids[0], fileName: "\(ids[0].stem).jpg", time: .unavailable)
+            )
+        }
+
+        let stubSource = MutableGroupSharpnessSource(
+            scores: [pA: 120, pB: 80, pC: 30],
+            folder: folder,
+            expectsSchedulerUpdates: true
+        )
+        stubSource.omittedAnalyses = [pC]
+
+        let coordinator = GroupSharpnessCoordinator()
+        await coordinator.sync(
+            source: stubSource,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: [pA, pB, pC],
+            current: pA
+        )
+        #expect(coordinator.advisories.isEmpty)
+
+        // Emit a transient nil settlement for pC so scheduleTransientRetryIfNeeded() arms a retry.
+        // Hold the upcoming retry preparation so it suspends before returning.
+        stubSource.holdNextPreparation = true
+        stubSource.emit(
+            .settled(
+                key: stubSource.resultKey(for: pC),
+                request: stubSource.regionRequest(for: pC),
+                analysis: nil
+            )
+        )
+        try await eventually { stubSource.waiterCount == 1 }
+
+        // Start a same-ID shrink ([A, B, C] -> [B, C]) while the retry is suspended; the retry task
+        // gets cancelled while the shrink's own preparation is also held pending revision check.
+        stubSource.holdNextPreparation = true
+        stubSource.omittedAnalyses = []
+        let groupBC = makeGroup([pB, pC])
+        let shrinkTask = Task {
+            await coordinator.sync(
+                source: stubSource,
+                generation: 1,
+                groupID: groupID,
+                memberIDs: [pB, pC],
+                current: pB
+            )
+        }
+        try await eventually { stubSource.waiterCount == 2 }
+
+        // Unblock ONLY the cancelled earlier retry preparation; it must not clear `isPreparing`
+        // while the newer shrink preparation is still suspended.
+        stubSource.releaseOldestHeldPreparation()
+        try await Task.sleep(for: .milliseconds(30))
+
+        // Emitting a late event matching the retained key for pC while shrink is still suspended
+        // must buffer rather than publishing stale comparisons prematurely.
+        stubSource.emit(
+            .settled(
+                key: stubSource.resultKey(for: pC),
+                request: stubSource.regionRequest(for: pC),
+                analysis: stubSource.makeAnalysis(score: 30)
+            )
+        )
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(coordinator.advisories.isEmpty)
+        #expect(coordinator.advisories(for: groupBC).isEmpty)
+
+        // Completing the shrink preparation applies verified keys and publishes [pB: .best, pC: .soft].
+        stubSource.releaseHeldPreparation()
+        await shrinkTask.value
+        #expect(coordinator.advisories(for: groupBC) == [pB: .best, pC: .soft])
+    }
+
     // MARK: - FolderPreparationCoordinator Background Scheduling & Lifecycle
 
     @Test
@@ -1371,13 +1462,23 @@ private actor PrefetchAdmissionGate {
 private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
     private let scores: [PhotoIdentity: Double]
     private let folder: FolderIdentity
+    private let expectsUpdates: Bool
     var holdNextPreparation = false
-    private(set) var isWaitingInPreparation = false
-    private var waiter: CheckedContinuation<Void, Never>?
+    var omittedAnalyses: Set<PhotoIdentity> = []
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var eventContinuation: AsyncStream<SharpnessSchedulerEvent>.Continuation?
 
-    init(scores: [PhotoIdentity: Double], folder: FolderIdentity) {
+    var isWaitingInPreparation: Bool { !waiters.isEmpty }
+    var waiterCount: Int { waiters.count }
+
+    init(
+        scores: [PhotoIdentity: Double],
+        folder: FolderIdentity,
+        expectsSchedulerUpdates: Bool = false
+    ) {
         self.scores = scores
         self.folder = folder
+        self.expectsUpdates = expectsSchedulerUpdates
     }
 
     func analyzeRegions(
@@ -1387,63 +1488,99 @@ private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
         onAutofocus: @escaping @Sendable (RegionSharpnessPathResult) -> Void
     ) async -> RegionSharpnessAnalysis? { nil }
 
+    func groupSharpnessEvents() async -> AsyncStream<SharpnessSchedulerEvent> {
+        AsyncStream { continuation in
+            self.eventContinuation = continuation
+        }
+    }
+
+    func emit(_ event: SharpnessSchedulerEvent) {
+        eventContinuation?.yield(event)
+    }
+
+    private func detailSource(for id: PhotoIdentity) -> DetailSource {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(folder.rawValue)-\(id.stem).jpg")
+        let revision = ThumbnailRevision(size: 100, modificationTime: .distantPast)
+        return DetailSource(url: url, revision: revision)
+    }
+
+    func regionRequest(for id: PhotoIdentity) -> RegionSharpnessRequest {
+        RegionSharpnessRequest(
+            jpeg: detailSource(for: id),
+            locationIdentity: folder.rawValue
+        )
+    }
+
+    func resultKey(for id: PhotoIdentity) -> SharpnessResultKey {
+        let source = detailSource(for: id)
+        return SharpnessResultKey(
+            folderSession: folder.rawValue,
+            photo: source.url,
+            revision: source.revision,
+            parametersVersion: 1,
+            mode: .scored
+        )
+    }
+
+    func makeAnalysis(score: Double) -> RegionSharpnessAnalysis {
+        RegionSharpnessAnalysis(
+            autofocus: .unavailable(
+                .noAutofocusMetadata(
+                    AutofocusMetadataEvidence(
+                        inspected: [], cameraMake: "Test", exifOrientation: 1)
+                )),
+            faces: .regions([
+                RegionSharpnessEvidence(
+                    kind: .face,
+                    groupIndex: 0,
+                    region: NormalizedRegion(x: 0.3, y: 0.2, width: 0.3, height: 0.4),
+                    score: RegionSharpnessScore(
+                        tenengradMeanSquare: score, sampledPixels: 64, sampledWidth: 8,
+                        sampledHeight: 8),
+                    unavailableBecause: nil)
+            ]),
+            acquisitionFailure: nil,
+            timings: RegionSharpnessTimings()
+        )
+    }
+
     func prepareGroupSharpness(
         members: [PhotoIdentity],
         current: PhotoIdentity?
     ) async -> DetailGroupSharpnessPreparation {
         if holdNextPreparation {
             holdNextPreparation = false
-            isWaitingInPreparation = true
-            await withCheckedContinuation { waiter = $0 }
-            isWaitingInPreparation = false
+            await withCheckedContinuation { waiters.append($0) }
         }
         guard members.count >= 2 else { return .empty }
         var keyToPhotoID: [SharpnessResultKey: PhotoIdentity] = [:]
         var analyses: [PhotoIdentity: RegionSharpnessAnalysis] = [:]
         for id in members {
             guard let score = scores[id] else { continue }
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("\(folder.rawValue)-\(id.stem).jpg")
-            let revision = ThumbnailRevision(size: 100, modificationTime: .distantPast)
-            let key = SharpnessResultKey(
-                folderSession: folder.rawValue,
-                photo: url,
-                revision: revision,
-                parametersVersion: 1,
-                mode: .scored
-            )
+            let key = resultKey(for: id)
             keyToPhotoID[key] = id
-            analyses[id] = RegionSharpnessAnalysis(
-                autofocus: .unavailable(
-                    .noAutofocusMetadata(
-                        AutofocusMetadataEvidence(
-                            inspected: [], cameraMake: "Test", exifOrientation: 1)
-                    )),
-                faces: .regions([
-                    RegionSharpnessEvidence(
-                        kind: .face,
-                        groupIndex: 0,
-                        region: NormalizedRegion(x: 0.3, y: 0.2, width: 0.3, height: 0.4),
-                        score: RegionSharpnessScore(
-                            tenengradMeanSquare: score, sampledPixels: 64, sampledWidth: 8,
-                            sampledHeight: 8),
-                        unavailableBecause: nil)
-                ]),
-                acquisitionFailure: nil,
-                timings: RegionSharpnessTimings()
-            )
+            if !omittedAnalyses.contains(id) {
+                analyses[id] = makeAnalysis(score: score)
+            }
         }
         return DetailGroupSharpnessPreparation(
             analyses: analyses,
             keyToPhotoID: keyToPhotoID,
             urlsByPhotoID: [:],
-            expectsSchedulerUpdates: false
+            expectsSchedulerUpdates: expectsUpdates
         )
     }
 
+    func releaseOldestHeldPreparation() {
+        guard !waiters.isEmpty else { return }
+        waiters.removeFirst().resume()
+    }
+
     func releaseHeldPreparation() {
-        waiter?.resume()
-        waiter = nil
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
     }
 }
 
