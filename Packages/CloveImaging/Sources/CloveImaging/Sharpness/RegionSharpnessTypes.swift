@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 
 /// A rectangle in a photo's displayed orientation, normalized so that 0…1 spans the visible
 /// image with the origin at its top-left.
@@ -41,6 +42,32 @@ public struct NormalizedRegion: Hashable, Codable, Sendable {
             x: xs.min() ?? 0, y: ys.min() ?? 0,
             width: (xs.max() ?? 0) - (xs.min() ?? 0),
             height: (ys.max() ?? 0) - (ys.min() ?? 0))
+    }
+
+    /// Rotates this display-space rectangle clockwise by `turns` 90° steps (modulo 4).
+    public func rotated(quarterTurnsClockwise turns: Int) -> NormalizedRegion {
+        switch ((turns % 4) + 4) % 4 {
+        case 1:
+            return NormalizedRegion(x: 1 - y - height, y: x, width: height, height: width)
+        case 2:
+            return NormalizedRegion(
+                x: 1 - x - width, y: 1 - y - height, width: width, height: height)
+        case 3:
+            return NormalizedRegion(x: y, y: 1 - x - width, width: height, height: width)
+        default:
+            return self
+        }
+    }
+
+    /// Transforms this already-upright region from `base` EXIF orientation space into
+    /// `effective` orientation space.
+    public func transformed(
+        from base: CGImagePropertyOrientation,
+        to effective: CGImagePropertyOrientation
+    ) -> NormalizedRegion {
+        let delta = ImageOrientationTransform.deltaOrientation(from: base, to: effective)
+        guard delta != .up else { return self }
+        return oriented(forExifOrientation: Int(delta.rawValue))
     }
 
     /// Where this rectangle lands in delivered pixels, or nil when none of it is inside.

@@ -66,4 +66,24 @@ struct DesiredPhotoMarksTests {
         #expect(!queue.hasPendingMark(for: photo))
         #expect(queue.isEmpty)
     }
+
+    @Test func rapidRotationsAndRestoreTrackExactNilAndOrientationValues() {
+        var desired = DesiredPhotoMarks()
+        let first = desired.apply(.orientation(.right), to: photo, confirmed: PhotoMarks())
+        #expect(desired.shown(for: photo, confirmed: PhotoMarks()).orientation == .right)
+
+        let second = desired.apply(.orientation(.down), to: photo, confirmed: PhotoMarks())
+        #expect(second.before.orientation == .right)
+        #expect(second.after.orientation == .down)
+
+        let restoreSecond = DesiredMarkRestore.change(
+            photo: photo, current: second.after, expected: second.after, target: second.before,
+            fields: second.change)
+        #expect(restoreSecond == .orientation(.right))
+
+        let restoreFirst = DesiredMarkRestore.change(
+            photo: photo, current: first.after, expected: first.after, target: first.before,
+            fields: first.change)
+        #expect(restoreFirst == .orientation(nil))
+    }
 }

@@ -53,6 +53,9 @@ private func fixtureFolder() -> URL {
         } else {
             #expect(metadata.bodySerial == .missing, "\(fixture.name)")
         }
+        if fixture.name == "apple-iphone-12-pro.DNG" {
+            #expect(metadata.exifOrientation == .right)
+        }
     }
 }
 

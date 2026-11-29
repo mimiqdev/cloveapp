@@ -10,6 +10,8 @@ enum MarkFieldValue: Hashable, Sendable {
     case label(ColourLabel)
     /// The ordered, deduplicated keyword list.
     case keywords([String])
+    /// The orientation override, or `nil` when absent / following EXIF base.
+    case orientation(PhotoOrientation?)
 }
 
 /// Field-level helpers shared by recording and restoring (PRD P0-05; DEV-PLAN C5).
@@ -24,9 +26,14 @@ enum MarkUndoFields {
         of change: MarkChange, for field: MarkUndoField
     ) -> MarkFieldValue? {
         switch field {
-        case .rating: change.rating.map(MarkFieldValue.rating)
-        case .label: change.label.map(MarkFieldValue.label)
-        case .keywords: change.keywords.map { .keywords(PhotoKeywords.deduplicated($0)) }
+        case .rating: return change.rating.map(MarkFieldValue.rating)
+        case .label: return change.label.map(MarkFieldValue.label)
+        case .keywords: return change.keywords.map { .keywords(PhotoKeywords.deduplicated($0)) }
+        case .orientation:
+            if case .set(let orientation) = change.orientation {
+                return .orientation(orientation)
+            }
+            return nil
         }
     }
 
@@ -36,6 +43,7 @@ enum MarkUndoFields {
         case .rating: .rating(marks.rating)
         case .label: .label(marks.label)
         case .keywords: .keywords(marks.keywords)
+        case .orientation: .orientation(marks.orientation)
         }
     }
 
@@ -50,6 +58,7 @@ enum MarkUndoFields {
             case .rating(let rating)?: change.rating = rating
             case .label(let label)?: change.label = label
             case .keywords(let keywords)?: change.keywords = keywords
+            case .orientation(let orientation)?: change.orientation = .set(orientation)
             case nil: continue
             }
         }

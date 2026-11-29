@@ -139,4 +139,63 @@ struct PhotoMarksCompositionTests {
         #expect(updated.keywords == ["Norway"])
         #expect(updated.rating.rawValue == 4)
     }
+
+    @Test func aRawSetReadsOrientationFromSidecarOnlyWhileStandaloneUsesCloveStorageOnly() throws {
+        let rawMarks = PhotoMarks(
+            stored: CloveStoredMarks(orientation: .down),
+            embedded: XMPMarks(orientation: .oriented(.left)),
+            xmp: XMPMarks(orientation: .oriented(.right)),
+            persistence: try rawPersistence())
+        #expect(rawMarks.orientation == .right)
+
+        // Absent or external XMP orientation on a RAW set stays nil rather than falling back to Clove storage.
+        let unsetRaw = PhotoMarks(
+            stored: CloveStoredMarks(orientation: .down),
+            xmp: XMPMarks(orientation: .unset),
+            persistence: try rawPersistence())
+        #expect(unsetRaw.orientation == nil)
+
+        let externalRaw = PhotoMarks(
+            stored: CloveStoredMarks(orientation: .down),
+            xmp: XMPMarks(orientation: .external(9)),
+            persistence: try rawPersistence())
+        #expect(externalRaw.orientation == nil)
+
+        // Standalone JPEG/HIF reads orientation override from CloveMarkStore only.
+        let untouchedStandalone = PhotoMarks(
+            stored: nil,
+            embedded: XMPMarks(orientation: .oriented(.left)),
+            xmp: XMPMarks(orientation: .oriented(.down)),
+            persistence: try standalonePersistence())
+        #expect(untouchedStandalone.orientation == nil)
+
+        let overriddenStandalone = PhotoMarks(
+            stored: CloveStoredMarks(orientation: .right),
+            embedded: XMPMarks(orientation: .oriented(.left)),
+            xmp: XMPMarks(orientation: .oriented(.down)),
+            persistence: try standalonePersistence())
+        #expect(overriddenStandalone.orientation == .right)
+    }
+
+    @Test func applyingOrientationChangeUpdatesOrClearsWithoutTouchingOtherMarks() throws {
+        let initial = PhotoMarks(
+            rating: try #require(Rating(rawValue: 4)),
+            label: ColourLabel(colour: .green),
+            keywords: ["fjord"])
+        let rotated = initial.applying(.orientation(.right))
+        #expect(rotated.orientation == .right)
+        #expect(rotated.rating.rawValue == 4)
+        #expect(rotated.label == ColourLabel(colour: .green))
+        #expect(rotated.keywords == ["fjord"])
+
+        let rerated = rotated.applying(.rating(try #require(Rating(rawValue: 5))))
+        #expect(rerated.orientation == .right)
+        #expect(rerated.rating.rawValue == 5)
+
+        let cleared = rerated.applying(.orientation(nil))
+        #expect(cleared.orientation == nil)
+        #expect(cleared.rating.rawValue == 5)
+        #expect(cleared.label == ColourLabel(colour: .green))
+        #expect(cleared.keywords == ["fjord"])
+    }
 }

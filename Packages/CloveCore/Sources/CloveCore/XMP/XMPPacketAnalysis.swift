@@ -44,6 +44,7 @@ extension XMPPacket {
         let rating: MarkLocation?
         let label: MarkLocation?
         let keywords: MarkLocation?
+        let orientation: MarkLocation?
         let hierarchicalSubjects: [HierarchicalSubjectLocation]
         let marks: XMPMarks
     }
@@ -70,7 +71,7 @@ extension XMPPacket {
                     throw XMPCodecError.misplacedMark(property)
                 }
                 switch property {
-                case .rating, .label:
+                case .rating, .label, .orientation:
                     guard element.attributes.isEmpty, element.children.isEmpty else {
                         throw XMPCodecError.qualifiedMark(property)
                     }
@@ -150,6 +151,7 @@ extension XMPPacket {
             rating: locations[.rating],
             label: locations[.label],
             keywords: locations[.keywords],
+            orientation: locations[.orientation],
             hierarchicalSubjects: hierarchicalSubjects,
             marks: marks)
     }
@@ -268,6 +270,13 @@ extension XMPPacket {
         }
         if let keywords = locations[.keywords] {
             marks.keywords = PhotoKeywords.deduplicated(keywords.keywords)
+        }
+        if let orientation = locations[.orientation] {
+            let text = Self.trimmingXMLWhitespace(orientation.text)
+            guard let value = Int(text) else {
+                throw XMPCodecError.invalidOrientation(orientation.text)
+            }
+            marks.orientation = XMPOrientation(value)
         }
         return marks
     }

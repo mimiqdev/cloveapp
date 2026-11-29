@@ -104,6 +104,22 @@ extension XMPPacket {
             }
         }
 
+        switch edit.orientation {
+        case .keep:
+            break
+        case .set(let orientation):
+            if let orientation {
+                let text = String(orientation.rawValue)
+                if let location = analyzed.orientation {
+                    splices.append(try Self.replacement(of: location, with: text))
+                } else {
+                    inserts[.orientation] = .scalar(text)
+                }
+            } else if let location = analyzed.orientation {
+                splices.append(Self.removal(of: location))
+            }
+        }
+
         if !inserts.isEmpty {
             splices.append(try Self.insertion(of: inserts, into: target))
         }
@@ -269,6 +285,9 @@ extension XMPPacket {
         if case .set(let label) = edit.label { expected.label = label }
         if case .set(let keywords) = edit.keywords {
             expected.keywords = PhotoKeywords.deduplicated(keywords)
+        }
+        if case .set(let orientation) = edit.orientation {
+            expected.orientation = orientation.map(XMPOrientation.oriented) ?? .unset
         }
         return expected
     }

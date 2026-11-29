@@ -29,7 +29,8 @@ func undoSeedSidecar(_ marks: PhotoMarks, at url: URL) async {
         XMPEdit(
             rating: .set(marks.rating),
             label: .set(marks.label),
-            keywords: .set(marks.keywords)),
+            keywords: .set(marks.keywords),
+            orientation: .set(marks.orientation)),
         to: url)
 }
 
@@ -48,12 +49,14 @@ func undoCurrentMarks(
         marks.rating = stored[set.id]?.rating ?? .unrated
         marks.label = stored[set.id]?.label ?? .clear
         marks.keywords = stored[set.id]?.keywords ?? []
+        marks.orientation = stored[set.id]?.orientation
     case .xmpSidecar(let url):
         if FileManager.default.fileExists(atPath: url.path) {
             let packet = try XMPCodec().read(try Data(contentsOf: url))
             marks.rating = packet.rating.rating ?? .unrated
             marks.label = packet.label
             marks.keywords = packet.keywords
+            marks.orientation = packet.orientation.orientation
         }
     }
     return marks

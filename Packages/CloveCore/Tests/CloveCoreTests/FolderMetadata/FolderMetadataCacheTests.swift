@@ -31,7 +31,8 @@ struct FolderMetadataCacheTests {
         let rawMarks = XMPMarks(
             rating: .rated(try #require(Rating(rawValue: 4))),
             label: ColourLabel(rawValue: "CustomBlue"),
-            keywords: ["kyoto", "temple", "dawn"])
+            keywords: ["kyoto", "temple", "dawn"],
+            orientation: .oriented(.right))
         let rawEntry = FolderMetadataCache.Entry(
             primaryFingerprint: rawPrimaryFP,
             primary: FolderMetadataCache.PrimaryPayload(
@@ -40,7 +41,8 @@ struct FolderMetadataCacheTests {
                 filterMetadata: PhotoFilterMetadata(
                     camera: "ILCE-1M2",
                     lens: "FE 35mm F1.4 GM",
-                    focalLengthMillimetres: 35.0)),
+                    focalLengthMillimetres: 35.0),
+                exifOrientation: .left),
             marks: .raw(sidecar: rawSidecarFP, xmp: rawMarks))
 
         let jpegKey = FolderMetadataCache.Key(relativeFolderPath: "", stem: "IMG_9999")
@@ -439,5 +441,77 @@ struct FolderMetadataCacheTests {
         #expect(photos["absent"]?.sidecarRevision == nil)
         #expect(photos["ambiguous"]?.sidecarRevision == nil)
         #expect(photos["directorysidecar"]?.sidecarRevision == nil)
+    }
+
+    @Test func decodesLegacyCacheWithoutOrientationKeysAndPreservesExternalOrientation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cache = FolderMetadataCache(directory: root)
+        let folderID = FolderIdentity(rawValue: "orientation-compat")
+        let fp = try #require(
+            FolderMetadataCache.PrimaryFingerprint(
+                fileName: "IMG_1001.ARW", size: 100, modificationDate: Date()))
+        let sidecarFP = try #require(
+            FolderMetadataCache.SidecarFingerprint.resolved(
+                fileName: "IMG_1001.xmp", size: 256, modificationDate: Date()))
+        let key = FolderMetadataCache.Key(relativeFolderPath: "", stem: "img_1001")
+        let externalEntry = FolderMetadataCache.Entry(
+            primaryFingerprint: fp,
+            primary: FolderMetadataCache.PrimaryPayload(
+                timeSource: .unavailable, cameraBody: nil, filterMetadata: .empty,
+                exifOrientation: .right),
+            marks: .raw(
+                sidecar: sidecarFP,
+                xmp: XMPMarks(
+                    rating: .rated(try #require(Rating(rawValue: 4))),
+                    orientation: .external(9))))
+        cache.save([key: externalEntry], folderID: folderID)
+
+        guard case .loaded(let loaded) = cache.loadWithOutcome(folderID: folderID) else {
+            Issue.record("Expected loaded cache outcome")
+            return
+        }
+        #expect(loaded[key] == externalEntry)
+        #expect(loaded[key]?.primary?.exifOrientation == .right)
+        guard case .raw(_, let loadedXMP) = loaded[key]?.marks else {
+            Issue.record("Expected raw marks payload")
+            return
+        }
+        #expect(loadedXMP?.orientation == .external(9))
+
+        // Strip orientation / exifOrientation keys recursively to simulate a pre-orientation cache file.
+        func removingOrientationKeys(from value: Any) -> Any {
+            if var dictionary = value as? [String: Any] {
+                dictionary.removeValue(forKey: "exifOrientation")
+                dictionary.removeValue(forKey: "orientation")
+                for (k, v) in dictionary {
+                    dictionary[k] = removingOrientationKeys(from: v)
+                }
+                return dictionary
+            }
+            if let array = value as? [Any] {
+                return array.map(removingOrientationKeys(from:))
+            }
+            return value
+        }
+
+        let url = cache.fileURL(for: folderID)
+        let rawObject = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
+        let stripped = removingOrientationKeys(from: rawObject)
+        let legacyData = try JSONSerialization.data(withJSONObject: stripped)
+        try legacyData.write(to: url)
+
+        guard case .loaded(let legacyLoaded) = cache.loadWithOutcome(folderID: folderID) else {
+            Issue.record("Expected legacy payload to decode cleanly")
+            return
+        }
+        #expect(legacyLoaded[key]?.primary?.exifOrientation == .up)
+        guard case .raw(_, let legacyXMP) = legacyLoaded[key]?.marks else {
+            Issue.record("Expected raw marks payload in legacy cache")
+            return
+        }
+        #expect(legacyXMP?.orientation == .unset)
     }
 }

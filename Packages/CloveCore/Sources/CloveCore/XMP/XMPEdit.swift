@@ -12,16 +12,20 @@ public struct XMPEdit: Hashable, Sendable {
     public var label: XMPLabelChange
     /// What happens to `dc:subject`; `.keep` leaves it untouched.
     public var keywords: XMPKeywordsChange
+    /// What happens to `tiff:Orientation`; `.keep` leaves it untouched.
+    public var orientation: XMPOrientationChange
 
     /// Creates an edit that touches only the fields named by the caller.
     public init(
         rating: XMPRatingChange = .keep,
         label: XMPLabelChange = .keep,
-        keywords: XMPKeywordsChange = .keep
+        keywords: XMPKeywordsChange = .keep,
+        orientation: XMPOrientationChange = .keep
     ) {
         self.rating = rating
         self.label = label
         self.keywords = keywords
+        self.orientation = orientation
     }
 
     /// An edit that only sets a rating, −1 for Reject (PRD P0-05).
@@ -37,6 +41,11 @@ public struct XMPEdit: Hashable, Sendable {
     /// An edit that only sets or clears keywords.
     public static func keywords(_ keywords: [String]) -> XMPEdit {
         XMPEdit(keywords: .set(keywords))
+    }
+
+    /// An edit that only sets or clears `tiff:Orientation`.
+    public static func orientation(_ orientation: PhotoOrientation?) -> XMPEdit {
+        XMPEdit(orientation: .set(orientation))
     }
 }
 
@@ -64,4 +73,12 @@ public enum XMPKeywordsChange: Hashable, Sendable {
     case keep
     /// Write these keywords, or remove `dc:subject` when empty after deduplication.
     case set([String])
+}
+
+/// The requested change to `tiff:Orientation`.
+public enum XMPOrientationChange: Hashable, Sendable {
+    /// Leave the on-disk orientation unchanged, including an external integer value.
+    case keep
+    /// Write `"1"`…`"8"` as `tiff:Orientation`, or remove `tiff:Orientation` if `nil`.
+    case set(PhotoOrientation?)
 }

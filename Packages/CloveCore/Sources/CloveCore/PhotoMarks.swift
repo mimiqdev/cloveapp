@@ -98,8 +98,8 @@ public enum PhotoKeywords: Sendable {
     }
 }
 
-/// The marks on a logical photo: one rating (which carries Reject), one colour label, and keywords
-/// (PRD P0-05).
+/// The marks on a logical photo: rating (which carries Reject), colour label, keywords, and
+/// optional orientation override (PRD P0-05).
 public struct PhotoMarks: Hashable, Sendable {
     /// The −1…5 rating: −1 is Rejected, 0 unrated, 1–5 stars (PRD P0-05).
     public var rating: Rating
@@ -107,15 +107,23 @@ public struct PhotoMarks: Hashable, Sendable {
     public var label: ColourLabel
     /// Ordered, deduplicated keywords (`dc:subject`).
     public var keywords: [String]
+    /// Lossless EXIF/TIFF orientation override (`1...8`), or `nil` to follow the file's EXIF base.
+    public var orientation: PhotoOrientation?
 
     /// Whether the photo is rejected; Reject is the rating value −1 (PRD P0-05).
     public var isRejected: Bool { rating.isRejected }
 
     /// Creates marks; the default is unmarked (PRD P0-05).
-    public init(rating: Rating = .unrated, label: ColourLabel = .clear, keywords: [String] = []) {
+    public init(
+        rating: Rating = .unrated,
+        label: ColourLabel = .clear,
+        keywords: [String] = [],
+        orientation: PhotoOrientation? = nil
+    ) {
         self.rating = rating
         self.label = label
         self.keywords = PhotoKeywords.deduplicated(keywords)
+        self.orientation = orientation
     }
 
     /// The marks Clove stores for a photo, before its sidecar read finishes (PRD P0-05, P0-08).
@@ -126,18 +134,21 @@ public struct PhotoMarks: Hashable, Sendable {
         self.init(
             rating: stored?.rating ?? .unrated,
             label: stored?.label ?? .clear,
-            keywords: stored?.keywords ?? [])
+            keywords: stored?.keywords ?? [],
+            orientation: stored?.orientation)
     }
 
     /// The marks a photo shows, from the storages its persistence routes them to
     /// (PRD P0-05, P0-07; G1 decisions 2 and 6).
     ///
     /// G1 decides a destination per field, so reading follows the same route:
-    /// - a RAW set's rating (Reject included), label, and keywords come from its sidecar only,
-    ///   and an explicit `0`, clear label, or empty keywords is the user's choice rather than a
-    ///   reason to fall back to a value Clove happens to store for the same identity (G1 decision 2);
-    /// - a standalone JPEG or HIF reads embedded file metadata when Clove has not stored an
-    ///   override for that field, and writes changes to Clove storage only (G1 decision 6).
+    /// - a RAW set's rating (Reject included), label, keywords, and orientation come from its
+    ///   sidecar only, and an explicit `0`, clear label, empty keywords, or absent orientation is
+    ///   the user's choice rather than a reason to fall back to a value Clove happens to store for
+    ///   the same identity (G1 decision 2);
+    /// - a standalone JPEG or HIF reads embedded file metadata for rating, label, and keywords when
+    ///   Clove has not stored an override for that field, and reads orientation override from Clove
+    ///   storage only (never rewriting or re-reading an image's EXIF base as an override) (G1 decision 6).
     ///
     /// `xmp` is the packet read for the photo, or nil when it has none. An `xmp:Rating` of −1
     /// reads as Rejected (PRD P0-07); any other value outside −1…5 is an external value with no
@@ -169,16 +180,29 @@ public struct PhotoMarks: Hashable, Sendable {
         case .cloveStorage:
             keywords = stored?.keywords ?? embedded?.keywords ?? []
         }
-        self.init(rating: rating, label: label, keywords: keywords)
+        let orientation: PhotoOrientation?
+        switch persistence.orientation {
+        case .xmpSidecar:
+            orientation = xmp?.orientation.orientation
+        case .cloveStorage:
+            orientation = stored?.orientation
+        }
+        self.init(rating: rating, label: label, keywords: keywords, orientation: orientation)
     }
 }
 
 extension PhotoMarks {
     /// The marks after a request, replacing only the fields it names.
     public func applying(_ change: MarkChange) -> PhotoMarks {
-        PhotoMarks(
+        let nextOrientation: PhotoOrientation? =
+            switch change.orientation {
+            case .keep: orientation
+            case .set(let updated): updated
+            }
+        return PhotoMarks(
             rating: change.rating ?? rating,
             label: change.label ?? label,
-            keywords: change.keywords ?? keywords)
+            keywords: change.keywords ?? keywords,
+            orientation: nextOrientation)
     }
 }

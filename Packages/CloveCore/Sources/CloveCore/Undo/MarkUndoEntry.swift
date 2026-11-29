@@ -13,6 +13,8 @@ public enum MarkUndoField: String, CaseIterable, Hashable, Sendable {
     case label
     /// The keyword list (`dc:subject` for a RAW set, Clove storage for standalone photos).
     case keywords
+    /// The lossless orientation override (`tiff:Orientation` for a RAW set, Clove storage for standalone).
+    case orientation
 }
 
 /// Why an undo or redo left one field alone instead of restoring it (PRD P0-05).
@@ -138,12 +140,13 @@ public struct MarkUndoEntry: Hashable, Sendable, Identifiable {
         return MarkUndoEntry.actionName(for: photos.first?.change ?? MarkChange())
     }
 
-    /// The name one mark change uses in the undo menu: Reject for −1, then rating, then label, then keywords.
+    /// The name one mark change uses in the undo menu: Reject for −1, then rating, label, keywords, orientation.
     static func actionName(for change: MarkChange) -> String {
         if change.rating == .rejected { return "Reject" }
         if change.rating != nil { return "Rating" }
         if change.label != nil { return "Label" }
         if change.keywords != nil { return "Keywords" }
+        if change.orientation != .keep { return "Orientation" }
         return "Mark"
     }
 

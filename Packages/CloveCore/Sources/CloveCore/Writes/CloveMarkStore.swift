@@ -110,6 +110,9 @@ public actor CloveMarkStore {
         if let keywords = change.keywords {
             marks.keywords = PhotoKeywords.deduplicated(keywords)
         }
+        if case .set(let orientation) = change.orientation {
+            marks.orientation = orientation
+        }
         storage.set(marks, for: identity)
         try save(storage, folderID: identity.folderID)
     }
@@ -182,9 +185,13 @@ public actor CloveMarkStore {
                 throw CloveMarkStoreError.corruptStorage(
                     url, reason: "the file names another folder")
             }
-            guard storage.hasUniqueIdentities, storage.hasValidRatings else {
+            guard storage.hasUniqueIdentities, storage.hasValidRatings, storage.hasValidOrientations
+            else {
                 throw CloveMarkStoreError.corruptStorage(
-                    url, reason: "the photo list repeats an identity or holds an invalid rating")
+                    url,
+                    reason:
+                        "the photo list repeats an identity or holds an invalid rating or orientation"
+                )
             }
             return storage
         } catch let error as CloveMarkStoreError {
@@ -247,6 +254,13 @@ struct CloveMarkStorageFile: Codable, Hashable, Sendable {
         }
     }
 
+    /// Whether every stored orientation is inside the standard `1...8` EXIF/TIFF range.
+    var hasValidOrientations: Bool {
+        photos.allSatisfy { photo in
+            photo.orientation.map { PhotoOrientation(rawValue: $0) != nil } ?? true
+        }
+    }
+
     /// Whether two entries name the same photo, which would make the file ambiguous.
     var hasUniqueIdentities: Bool {
         Set(photos.map { "\($0.relativeFolderPath)\u{0}\($0.stem)" }).count == photos.count
@@ -265,6 +279,8 @@ struct CloveStoredPhoto: Codable, Hashable, Sendable {
     var label: String?
     /// Stored keywords; `nil` means untouched in Clove, `[]` means explicitly cleared.
     var keywords: [String]?
+    /// Stored EXIF orientation override (`1...8`), absent when untouched/cleared.
+    var orientation: Int?
 
     /// Builds the stored entry for one photo from confirmed marks.
     init(identity: PhotoIdentity, marks: CloveStoredMarks) {
@@ -273,6 +289,7 @@ struct CloveStoredPhoto: Codable, Hashable, Sendable {
         self.rating = marks.rating?.rawValue
         self.label = marks.label?.rawValue
         self.keywords = marks.keywords.map(PhotoKeywords.deduplicated)
+        self.orientation = marks.orientation?.rawValue
     }
 
     /// Whether this entry names `identity`, using C1's folded stem and relative folder.
@@ -286,6 +303,7 @@ struct CloveStoredPhoto: Codable, Hashable, Sendable {
         CloveStoredMarks(
             rating: rating.flatMap { Rating(rawValue: $0) },
             label: label.map { ColourLabel(rawValue: $0) },
-            keywords: keywords.map(PhotoKeywords.deduplicated))
+            keywords: keywords.map(PhotoKeywords.deduplicated),
+            orientation: orientation.flatMap { PhotoOrientation(rawValue: $0) })
     }
 }

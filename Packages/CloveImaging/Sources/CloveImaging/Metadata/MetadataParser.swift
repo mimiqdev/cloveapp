@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// Parses ImageIO properties without consulting TIFF modification time or guessing a zone.
 /// Internal so deterministic tests can exercise malformed properties without camera binaries.
@@ -34,7 +35,30 @@ enum MetadataParser {
             focalLength35mmEquivalent: positiveNumber(
                 properties, paths: ["{Exif}.FocalLenIn35mmFilm"]),
             fileCreationTime: fileDate(creationDate, source: .fileCreation),
-            fileModificationTime: fileDate(modificationDate, source: .fileModification))
+            fileModificationTime: fileDate(modificationDate, source: .fileModification),
+            exifOrientation: orientation(in: properties))
+    }
+
+    static func orientation(in properties: [String: Any]) -> CGImagePropertyOrientation {
+        if let raw = properties["Orientation"] {
+            return parseOrientation(raw) ?? .up
+        }
+        if let tiff = properties["{TIFF}"] as? [String: Any], let raw = tiff["Orientation"] {
+            return parseOrientation(raw) ?? .up
+        }
+        return .up
+    }
+
+    private static func parseOrientation(_ raw: Any) -> CGImagePropertyOrientation? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        let value = number.doubleValue
+        guard value.isFinite, value.rounded(.towardZero) == value,
+            let intValue = Int(exactly: value),
+            (1...8).contains(intValue)
+        else { return nil }
+        return CGImagePropertyOrientation(rawValue: UInt32(intValue))
     }
 
     private static func text(

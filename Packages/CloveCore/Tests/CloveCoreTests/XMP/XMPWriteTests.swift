@@ -248,7 +248,8 @@ func roundTripKeepsEveryUnrelatedByte(fixture: String) throws {
             == XMPMarks(
                 rating: .rated(try #require(Rating(rawValue: 3))),
                 label: green,
-                keywords: before.keywords))
+                keywords: before.keywords,
+                orientation: before.orientation))
     let interop = try #require(
         XMPImageIOReader.marks(from: output), "\(fixture) was refused by ImageIO")
     #expect(interop.rating == "3")

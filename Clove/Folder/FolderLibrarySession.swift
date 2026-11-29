@@ -1308,7 +1308,9 @@ final class FolderLibrarySession: FolderLibrary {
             filterMetadata: PhotoFilterMetadata(
                 camera: metadata.model.value,
                 lens: metadata.lens.value,
-                focalLengthMillimetres: metadata.effectiveFocalLengthMillimetres))
+                focalLengthMillimetres: metadata.effectiveFocalLengthMillimetres),
+            exifOrientation: PhotoOrientation(rawValue: Int(metadata.exifOrientation.rawValue))
+                ?? .up)
     }
 
     private nonisolated static func makeCacheEntry(

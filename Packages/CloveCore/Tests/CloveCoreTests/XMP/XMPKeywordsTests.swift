@@ -7,7 +7,9 @@ private actor KeywordsImageIOVerifier {
     private nonisolated let queue = DispatchSerialQueue(label: "CloveTests.XMPKeywordsImageIO")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    func read(_ data: Data) -> (rating: String?, label: String?, keywords: [String])? {
+    func read(_ data: Data) -> (
+        rating: String?, label: String?, keywords: [String], orientation: String?
+    )? {
         XMPImageIOReader.marks(from: data)
     }
 }

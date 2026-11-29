@@ -153,20 +153,23 @@ public struct FolderMetadataCache: Sendable {
         }
     }
 
-    /// Cached primary-file metadata values (time provenance, body, and filter dimensions).
+    /// Cached primary-file metadata values (time provenance, body, filter dimensions, and EXIF orientation).
     public struct PrimaryPayload: Hashable, Sendable {
         public var timeSource: TimeSource
         public var cameraBody: CameraBody?
         public var filterMetadata: PhotoFilterMetadata
+        public var exifOrientation: PhotoOrientation
 
         public init(
             timeSource: TimeSource,
             cameraBody: CameraBody?,
-            filterMetadata: PhotoFilterMetadata
+            filterMetadata: PhotoFilterMetadata,
+            exifOrientation: PhotoOrientation = .up
         ) {
             self.timeSource = timeSource
             self.cameraBody = cameraBody
             self.filterMetadata = filterMetadata
+            self.exifOrientation = exifOrientation
         }
     }
 
@@ -445,6 +448,7 @@ private struct StoredFolderMetadata: Codable, Sendable {
         var filterCamera: String?
         var filterLens: String?
         var filterFocalLengthMillimetres: Double?
+        var exifOrientation: Int?
 
         init?(payload: FolderMetadataCache.PrimaryPayload) {
             guard let time = StoredTimeSource(timeSource: payload.timeSource) else { return nil }
@@ -454,6 +458,7 @@ private struct StoredFolderMetadata: Codable, Sendable {
             self.filterCamera = payload.filterMetadata.camera
             self.filterLens = payload.filterMetadata.lens
             self.filterFocalLengthMillimetres = payload.filterMetadata.focalLengthMillimetres
+            self.exifOrientation = payload.exifOrientation.rawValue
         }
 
         func payload() -> FolderMetadataCache.PrimaryPayload? {
@@ -463,13 +468,21 @@ private struct StoredFolderMetadata: Codable, Sendable {
             {
                 return nil
             }
+            let orientation: PhotoOrientation
+            if let exifOrientation {
+                guard let parsed = PhotoOrientation(rawValue: exifOrientation) else { return nil }
+                orientation = parsed
+            } else {
+                orientation = .up
+            }
             let body = bodyModel.flatMap { CameraBody(model: $0, serial: bodySerial) }
             let filter = PhotoFilterMetadata(
                 camera: filterCamera,
                 lens: filterLens,
                 focalLengthMillimetres: filterFocalLengthMillimetres)
             return FolderMetadataCache.PrimaryPayload(
-                timeSource: time, cameraBody: body, filterMetadata: filter)
+                timeSource: time, cameraBody: body, filterMetadata: filter,
+                exifOrientation: orientation)
         }
     }
 
@@ -477,6 +490,7 @@ private struct StoredFolderMetadata: Codable, Sendable {
         var rating: Int
         var label: String
         var keywords: [String]
+        var orientation: Int?
 
         init(marks: XMPMarks) {
             switch marks.rating {
@@ -487,13 +501,22 @@ private struct StoredFolderMetadata: Codable, Sendable {
             }
             self.label = marks.label.rawValue
             self.keywords = marks.keywords
+            switch marks.orientation {
+            case .unset:
+                self.orientation = nil
+            case .oriented(let orientation):
+                self.orientation = orientation.rawValue
+            case .external(let value):
+                self.orientation = value
+            }
         }
 
         var xmpMarks: XMPMarks {
             XMPMarks(
                 rating: XMPRating(rating),
                 label: ColourLabel(rawValue: label),
-                keywords: keywords)
+                keywords: keywords,
+                orientation: orientation.map(XMPOrientation.init) ?? .unset)
         }
     }
 

@@ -111,8 +111,10 @@ public actor MarkWriteQueue {
             destination = request.set.photoSet.markPersistence.rating
         } else if request.change.label != nil {
             destination = request.set.photoSet.markPersistence.label
-        } else {
+        } else if request.change.keywords != nil {
             destination = request.set.photoSet.markPersistence.keywords
+        } else {
+            destination = request.set.photoSet.markPersistence.orientation
         }
         let state: MarkChangeState
         if let failure {
@@ -169,6 +171,17 @@ public actor MarkWriteQueue {
                 usesSidecar = true
             case .cloveStorage:
                 stored.keywords = keywords
+                usesCloveStorage = true
+            }
+        }
+        if case .set(let orientation) = change.orientation {
+            switch persistence.orientation {
+            case .xmpSidecar(let url):
+                edit.orientation = .set(orientation)
+                proposedSidecar = proposedSidecar ?? url
+                usesSidecar = true
+            case .cloveStorage:
+                stored.orientation = .set(orientation)
                 usesCloveStorage = true
             }
         }

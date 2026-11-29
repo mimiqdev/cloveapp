@@ -169,4 +169,88 @@ struct MarkUndoSinglePhotoTests {
                 == [MarkUndoLeftAloneField(field: .keywords, reason: .newerMark)])
         #expect(try undoSidecarMarks(at: fixture.sidecar()).keywords == ["external"])
     }
+
+    @Test func anOrientationUndoRemovesOrRestoresTiffOrientationAndRespectsNewerEdits()
+        async throws
+    {
+        let fixture = try UndoTestFixture()
+        defer { fixture.remove() }
+        let set = try #require(fixture.photoSets.first)
+        await undoSeedSidecar(
+            PhotoMarks(rating: undoRating(4), label: undoGreen), at: fixture.sidecar())
+
+        // Rotating from nil (absent tiff:Orientation) sets tiff:Orientation="6".
+        let firstStatus = await fixture.record(.orientation(.right), on: set.id)
+        #expect(firstStatus?.state == .savedInSidecar)
+        #expect(await fixture.history.nextUndoActionName == "Orientation")
+        #expect(try undoSidecarMarks(at: fixture.sidecar()).orientation == .oriented(.right))
+
+        // Rotating again to .down sets tiff:Orientation="3".
+        _ = await fixture.record(.orientation(.down), on: set.id)
+        #expect(try undoSidecarMarks(at: fixture.sidecar()).orientation == .oriented(.down))
+
+        // First undo restores .right while leaving rating and label untouched.
+        let undoToRight = try #require(await undoStep(fixture))
+        #expect(undoToRight.outcomes[0].leftAlone.isEmpty)
+        #expect(
+            try undoSidecarMarks(at: fixture.sidecar())
+                == XMPMarks(
+                    rating: .rated(undoRating(4)), label: undoGreen, orientation: .oriented(.right))
+        )
+
+        // Second undo removes tiff:Orientation completely because it was absent before.
+        let undoToNil = try #require(await undoStep(fixture))
+        #expect(undoToNil.outcomes[0].leftAlone.isEmpty)
+        #expect(
+            try undoSidecarMarks(at: fixture.sidecar())
+                == XMPMarks(rating: .rated(undoRating(4)), label: undoGreen, orientation: .unset))
+        let sidecarText = try String(contentsOf: fixture.sidecar(), encoding: .utf8)
+        #expect(!sidecarText.contains("tiff:Orientation"))
+
+        // Redo reapplies .right.
+        _ = try #require(await undoRedoStep(fixture))
+        #expect(try undoSidecarMarks(at: fixture.sidecar()).orientation == .oriented(.right))
+
+        // An external orientation change is never overwritten by undo.
+        _ = await fixture.queue.apply(.orientation(.left), to: set)
+        let skippedUndo = try #require(await undoStep(fixture))
+        #expect(
+            skippedUndo.outcomes[0].leftAlone
+                == [MarkUndoLeftAloneField(field: .orientation, reason: .newerMark)])
+        #expect(try undoSidecarMarks(at: fixture.sidecar()).orientation == .oriented(.left))
+    }
+
+    @Test func standaloneOrientationUndoClearsAndRestoresCloveMarkStore() async throws {
+        let folder = try WriteTestFolder()
+        defer { folder.remove() }
+        let double = WriteFileSystemDouble()
+        let queue = MarkWriteQueue(storeDirectory: folder.file("store"), fileSystem: double)
+        let history = MarkUndoHistory(queue: queue)
+        let jpegSet = try makeScannedSet(
+            folder: makeFolderIdentity("standalone-undo"), root: folder.url, stem: "IMG_0001",
+            formats: [.jpeg])
+        let sets = UndoPhotoSetSource([jpegSet])
+        let reader = UndoFolderReader(queue: queue, sets: [jpegSet])
+
+        let before = await reader.marks(for: jpegSet.id)
+        #expect(before.orientation == nil)
+        let status = await queue.apply(.orientation(.right), to: jpegSet)
+        #expect(status.state == .savedInCloveOnly)
+        await history.record(status, marksBefore: before)
+        #expect(try await queue.storedMarks(for: jpegSet.id)?.orientation == .right)
+
+        let undoResult = try #require(
+            await history.undo(
+                photoSet: { await sets.set(for: $0) },
+                latestMarks: { await reader.marks(for: $0) }))
+        #expect(undoResult.outcomes[0].status?.state == .savedInCloveOnly)
+        #expect(try await queue.storedMarks(for: jpegSet.id) == nil)
+
+        let redoResult = try #require(
+            await history.redo(
+                photoSet: { await sets.set(for: $0) },
+                latestMarks: { await reader.marks(for: $0) }))
+        #expect(redoResult.outcomes[0].status?.state == .savedInCloveOnly)
+        #expect(try await queue.storedMarks(for: jpegSet.id)?.orientation == .right)
+    }
 }

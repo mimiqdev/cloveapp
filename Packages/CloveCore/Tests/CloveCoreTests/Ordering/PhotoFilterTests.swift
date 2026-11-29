@@ -23,6 +23,11 @@ import CloveCore
         !PhotoFilter.unmarked.matches(
             marks(label: ColourLabel(rawValue: " ")), relativeFolderPath: ""))
     #expect(!PhotoFilter.unmarked.matches(marks(rejected: true), relativeFolderPath: ""))
+    // Keywords and orientation overrides do not mark an otherwise unmarked photo.
+    #expect(
+        PhotoFilter.unmarked.matches(
+            PhotoMarks(keywords: ["dawn"], orientation: .right), relativeFolderPath: ""))
+    #expect(PhotoMarks(orientation: .right).isUnmarked)
 }
 
 @Test func rejectedShowsRejectedPhotosOnly() {

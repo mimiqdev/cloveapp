@@ -233,3 +233,30 @@ func bodySerialFallbackPaths(_ path: String) {
     #expect(invalidValues.focalLength35mmEquivalent.value == nil)
     #expect(invalidValues.effectiveFocalLengthMillimetres == nil)
 }
+
+@Test func exifOrientationReadsRootWithTiffFallbackAndRejectsInvalidValues() {
+    #expect(
+        MetadataParser.parse(properties: [:], creationDate: nil, modificationDate: nil)
+            .exifOrientation == .up)
+
+    for raw in 1...8 {
+        let fromRoot = MetadataParser.parse(
+            properties: ["Orientation": raw], creationDate: nil, modificationDate: nil)
+        #expect(fromRoot.exifOrientation.rawValue == UInt32(raw))
+
+        let fromTIFF = MetadataParser.parse(
+            properties: ["{TIFF}": ["Orientation": raw]], creationDate: nil, modificationDate: nil)
+        #expect(fromTIFF.exifOrientation.rawValue == UInt32(raw))
+    }
+
+    let rootWins = MetadataParser.parse(
+        properties: ["Orientation": 8, "{TIFF}": ["Orientation": 3]],
+        creationDate: nil, modificationDate: nil)
+    #expect(rootWins.exifOrientation == .left)
+
+    for invalid in [0, -1, 9, true, 6.5, "6"] as [Any] {
+        let parsed = MetadataParser.parse(
+            properties: ["Orientation": invalid], creationDate: nil, modificationDate: nil)
+        #expect(parsed.exifOrientation == .up)
+    }
+}

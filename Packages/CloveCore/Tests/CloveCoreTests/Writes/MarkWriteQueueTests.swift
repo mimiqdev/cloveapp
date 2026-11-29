@@ -425,3 +425,43 @@ private func makeQueue(_ folder: WriteTestFolder, _ double: WriteFileSystemDoubl
     #expect(try await queue.storedMarks(for: jpegSet.id)?.keywords == [])
     #expect(double.count(of: .replace, at: jpegSet.photoSet.primary.url) == 0)
 }
+
+@Test func orientationWritesToSidecarForRawSetsAndToCloveStorageForStandaloneJPEGs()
+    async throws
+{
+    let folder = try WriteTestFolder()
+    defer { folder.remove() }
+    let double = WriteFileSystemDouble()
+    let queue = makeQueue(folder, double)
+    let folderID = makeFolderIdentity("orientation-queue")
+    let rawSet = try makeScannedSet(
+        folder: folderID, root: folder.url, stem: "RAW_0001", formats: [.raw, .jpeg])
+    let jpegSet = try makeScannedSet(
+        folder: folderID, root: folder.url, stem: "JPG_0001", formats: [.jpeg])
+    let rawSidecar = folder.file("RAW_0001.xmp")
+
+    _ = await queue.apply(MarkChange(rating: three, label: green), to: rawSet)
+    let rawRotateStatus = await queue.apply(.orientation(.right), to: rawSet)
+    #expect(rawRotateStatus.state == .savedInSidecar)
+    #expect(
+        try marks(at: rawSidecar)
+            == XMPMarks(rating: .rated(three), label: green, orientation: .oriented(.right)))
+    #expect(try await queue.storedMarks(for: rawSet.id) == nil)
+    #expect(double.records(for: folder.file("RAW_0001.JPG")).isEmpty)
+
+    let rawClearStatus = await queue.apply(.orientation(nil), to: rawSet)
+    #expect(rawClearStatus.state == .savedInSidecar)
+    #expect(
+        try marks(at: rawSidecar)
+            == XMPMarks(rating: .rated(three), label: green, orientation: .unset))
+
+    let jpegRotateStatus = await queue.apply(.orientation(.left), to: jpegSet)
+    #expect(jpegRotateStatus.state == .savedInCloveOnly)
+    #expect(try await queue.storedMarks(for: jpegSet.id)?.orientation == .left)
+
+    let jpegClearStatus = await queue.apply(.orientation(nil), to: jpegSet)
+    #expect(jpegClearStatus.state == .savedInCloveOnly)
+    #expect(try await queue.storedMarks(for: jpegSet.id) == nil)
+    #expect(double.records(for: jpegSet.photoSet.primary.url).isEmpty)
+    #expect(double.count(of: .replace, at: folder.file("JPG_0001.xmp")) == 0)
+}

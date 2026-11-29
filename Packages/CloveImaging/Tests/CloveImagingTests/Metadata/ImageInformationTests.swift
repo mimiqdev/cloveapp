@@ -75,7 +75,30 @@ import Testing
         #expect(info.pixelWidth == 8)
         #expect(info.pixelHeight == 4)
         #expect(info.fileSizeBytes == Int64(try Data(contentsOf: url).count))
+        #expect(info.exifOrientation == .up)
         #expect(
             ImageInformationReader().read(url: folder.appendingPathComponent("missing.jpg")) == nil)
+    }
+
+    @Test func onDemandReaderReadsExifOrientation() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("rotated.jpg")
+        let context = try #require(
+            CGContext(
+                data: nil, width: 8, height: 4, bitsPerComponent: 8, bytesPerRow: 32,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(context.makeImage())
+        let destination = try #require(
+            CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(
+            destination, image,
+            [kCGImagePropertyOrientation: 6] as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        let info = try #require(ImageInformationReader().read(url: url))
+        #expect(info.exifOrientation == .right)
     }
 }
