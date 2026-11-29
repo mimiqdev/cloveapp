@@ -567,14 +567,34 @@ extension CloveFlowTests {
 
     @MainActor
     private func openSettingsFromGrid(in app: XCUIApplication) {
-        element(in: app, "clove.grid.more").tap()
+        let more = element(in: app, "clove.grid.more")
         let settingsButton = app.buttons["Settings"]
-        XCTAssertTrue(settingsButton.waitForExistence(timeout: 5), "More menu had no Settings item")
-        settingsButton.tap()
-        XCTAssertTrue(
-            element(in: app, "clove.settings").waitForExistence(timeout: 5),
-            "Settings did not appear"
-        )
+        let settingsScreen = element(in: app, "clove.settings")
+        let hittable = NSPredicate(format: "exists == true && isHittable == true")
+
+        for attempt in 0..<2 {
+            if settingsScreen.exists { return }
+            XCTAssertTrue(
+                wait(hittable, more, timeout: 10),
+                "Grid More button did not become hittable")
+            more.tap()
+
+            if wait(hittable, settingsButton, timeout: 10) {
+                settingsButton.tap()
+            } else {
+                XCTAssertTrue(
+                    settingsButton.waitForExistence(timeout: 5), "More menu had no Settings item")
+                settingsButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+
+            if settingsScreen.waitForExistence(timeout: 15) { return }
+            if settingsButton.exists {
+                settingsButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if settingsScreen.waitForExistence(timeout: 15) { return }
+            }
+        }
+
+        XCTFail("Settings did not appear")
     }
 
     @MainActor

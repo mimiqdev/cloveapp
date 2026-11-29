@@ -678,6 +678,7 @@ final class CloveFlowTests: XCTestCase {
     @MainActor
     func testDetailInfoLabelsZoomAndMarking() {
         let app = launchSample()
+        defer { app.terminate() }
         openLibrary(app)
         element(app, "clove.grid.photo.mmq02680").tap()
         let info = element(app, "clove.detail.info")
@@ -793,8 +794,8 @@ final class CloveFlowTests: XCTestCase {
                 forDuration: 0.1, thenDragTo: end, withVelocity: .slow,
                 thenHoldForDuration: 2)
             // The swipe's mark advances after the pause; the marking gesture leaves the runner
-            // busiest, so this wait keeps the same 10-second advance budget as above (#203).
-            XCTAssertTrue(waitForLabel(nextPhoto, fileName, timeout: 10))
+            // busiest, so give the post-auto-advance transition a 15-second budget (#535).
+            XCTAssertTrue(waitForLabel(nextPhoto, fileName, timeout: 15))
             XCTAssertFalse(element(app, "clove.detail.swipeFeedback").exists)
         }
     }
@@ -3891,15 +3892,15 @@ final class CloveFlowTests: XCTestCase {
     func testCompareFocusToggleAndCommandZUndoWithoutPermanentUndoButton() {
         let app = launchSample()
         defer {
-            app.terminate()
             if UIDevice.current.userInterfaceIdiom == .phone {
                 XCUIDevice.shared.orientation = .portrait
             }
+            app.terminate()
         }
+        openLibrary(app)
         if UIDevice.current.userInterfaceIdiom == .phone {
             XCUIDevice.shared.orientation = .landscapeLeft
         }
-        openLibrary(app)
 
         let gridCollection = element(app, "clove.grid").collectionViews.firstMatch
         let targetTile = element(app, "clove.grid.photo.mmq02683")
@@ -4220,7 +4221,14 @@ final class CloveFlowTests: XCTestCase {
     func waitForLabel(
         _ label: String, _ target: XCUIElement, timeout: TimeInterval = 5
     ) -> Bool {
-        wait(NSPredicate(format: "label == %@", label), target, timeout: timeout)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if target.exists && target.label == label {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return target.exists && target.label == label
     }
 
     /// Opens the marking toolbar's rating ladder and taps a level: the compact toolbar's rating
