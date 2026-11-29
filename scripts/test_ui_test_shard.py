@@ -130,22 +130,24 @@ class UiTestShardTests(unittest.TestCase):
     def test_extended_regex_literals_do_not_corrupt_brace_depth(self):
         self.write_swift(
             "RegexFlowTests.swift",
-            """
+            r"""
             import XCTest
             final class RegexFlowTests: XCTestCase {
                 func testWithRegexBraces() {
                     let single = #/[}]/#
+                    let escaped = #/\/#[}]/#
                     let double = ##/[}/#]/##
+                    let escapedDouble = ##/\/##[}]/##
                     let multi = #/
                         [}] # comment
                         [a-z]+
                     /#
-                    _ = (single, double, multi)
+                    _ = (single, escaped, double, escapedDouble, multi)
                 }
 
                 func testAfterRegex() {}
             }
-            """,
+            """.replace("let multi = #/\n", "let multi = #/   \n"),
         )
         discovered = SHARD.discover_ui_tests(self.tests_dir, set())
         self.assertEqual(

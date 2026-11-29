@@ -43,6 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      head_sha: ${{ steps.merge.outputs.head_sha }}
       main_sha: ${{ steps.merge.outputs.main_sha }}
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +54,7 @@ jobs:
       - name: Merge main
         id: merge
         run: |
+          echo "head_sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
           scripts/ci/merge-main.sh
           echo "main_sha=$(git rev-parse origin/main)" >>"$GITHUB_OUTPUT"
       # Logic-only script tests do not need Xcode or a simulator.
@@ -171,7 +173,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.HEAD_REF }}
+          ref: ${{ needs.scripts.outputs.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Merge main

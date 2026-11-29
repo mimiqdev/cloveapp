@@ -119,11 +119,17 @@ def tokenize_swift(source: str) -> list[tuple[str, str]]:
                 hashes = j - i
                 closing = "/" + ("#" * hashes)
                 k = j + 1
-                multiline = k < n and source[k] in ("\n", "\r")
+                m = k
+                while m < n and source[m] in (" ", "\t"):
+                    m += 1
+                multiline = m < n and source[m] in ("\n", "\r")
                 while k < n:
                     if not multiline and source[k] == "\n":
                         k += 1
                         break
+                    if source[k] == "\\" and k + 1 < n:
+                        k += 2
+                        continue
                     if source.startswith(closing, k):
                         k += len(closing)
                         break
