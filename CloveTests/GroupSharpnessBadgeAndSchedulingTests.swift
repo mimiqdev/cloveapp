@@ -423,6 +423,17 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         #expect(activeAdvisories[sharp.id] == .best)
         #expect(activeAdvisories[soft.id] == .soft)
 
+        // Switching current within the same group promotes priority while keeping published advisories.
+        await coordinator.sync(
+            source: env.source,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: members,
+            current: soft.id
+        )
+        #expect(coordinator.advisories(for: expandedGroup)[sharp.id] == .best)
+        #expect(coordinator.advisories(for: expandedGroup)[soft.id] == .soft)
+
         // Switching to another group immediately rejects stale advisories for expandedGroup.
         let otherGroupID = GroupID(rawValue: "burst-2")
         let otherGroup = ActiveBrowsingGroup(
@@ -434,16 +445,10 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         )
         #expect(coordinator.advisories(for: otherGroup).isEmpty)
 
-        // Invalidation clears stale advisories immediately and recovers via bounded re-scheduling.
-        await env.scheduler.pause()
+        // Invalidation clears stale advisories immediately without automatic retry loops.
         await env.scheduler.invalidate(sources: [sharpURL])
         try await eventually { coordinator.advisories.isEmpty }
         #expect(coordinator.advisories(for: expandedGroup).isEmpty)
-
-        await env.scheduler.resume()
-        try await eventually {
-            coordinator.advisories[sharp.id] == .best && coordinator.advisories[soft.id] == .soft
-        }
 
         // Collapsing back to Timeline clears advisories and demotes .scored work to .folder.
         await coordinator.sync(
@@ -455,44 +460,22 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         )
         #expect(coordinator.advisories.isEmpty)
         #expect(coordinator.advisories(for: expandedGroup).isEmpty)
-    }
 
-    @Test func coordinatorRecoversFromTransientPipelineClosedCancellation() async throws {
-        let fixture = try SharpnessGroupFixture()
-        defer { fixture.remove() }
-
-        let sharp = try fixture.photo("sharp.jpg", kind: .highContrastStripes)
-        let soft = try fixture.photo("soft.jpg", kind: .uniformGray)
-        let singleton = try fixture.photo("other.jpg", kind: .uniformGray)
-        let softURL = soft.primary.url
-        let env = fixture.makeEnvironment(photos: [sharp, soft, singleton], heldURLs: [softURL])
-        defer { Task { await env.finish() } }
-
-        let coordinator = GroupSharpnessCoordinator()
-        let groupID = GroupID(rawValue: "burst-cancel")
-
-        let syncTask = Task {
-            await coordinator.sync(
-                source: env.source,
-                generation: 1,
-                groupID: groupID,
-                memberIDs: [sharp.id, soft.id],
-                current: sharp.id
-            )
-        }
-        try await eventually {
-            await env.gate.startedURLs.contains(softURL)
-        }
-
-        // Cancel soft's in-flight pipeline analysis via prepare() on another photo.
-        await env.source.prepare(env.window(for: singleton))
-        // Unblock reader gate so the cancelled job settles (.closed) and bounded retry can run.
-        await env.gate.release(url: softURL)
-        await syncTask.value
-
+        // Re-opening the group after invalidation re-schedules and publishes fresh advisories;
+        // reset() clears published advisories immediately.
+        await coordinator.sync(
+            source: env.source,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: members,
+            current: sharp.id
+        )
         try await eventually {
             coordinator.advisories[sharp.id] == .best && coordinator.advisories[soft.id] == .soft
         }
+        coordinator.reset(demoteOn: env.source)
+        #expect(coordinator.advisories.isEmpty)
+        #expect(coordinator.advisories(for: expandedGroup).isEmpty)
     }
 
     @Test func earlyAutofocusCallbackStaysIndependentWhileGroupScoringRuns() async throws {
@@ -757,97 +740,6 @@ struct GroupSharpnessBadgeAndSchedulingTests {
             realCoordinator.advisories(for: shrunkGroup)[mid.id] == .best
                 && realCoordinator.advisories(for: shrunkGroup)[sharp.id] == .soft
         }
-    }
-
-    @Test
-    func
-        cancelledOverlappingRetryPreparationDuringSameIDShrinkKeepsPreparingGuardedAgainstStaleEvents()
-        async throws
-    {
-        let folder = FolderIdentity(rawValue: "retry-overlap-shrink-test")
-        let pA = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "a")
-        let pB = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "b")
-        let pC = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "c")
-        let groupID = GroupID(rawValue: "burst-retry-overlap")
-
-        func makeGroup(_ ids: [PhotoIdentity]) -> ActiveBrowsingGroup {
-            ActiveBrowsingGroup(
-                group: BrowsingGroup(id: groupID, members: ids),
-                visibleMembers: ids.map {
-                    GridPhoto(id: $0, fileName: "\($0.stem).jpg", time: .unavailable)
-                },
-                representative: GridPhoto(
-                    id: ids[0], fileName: "\(ids[0].stem).jpg", time: .unavailable)
-            )
-        }
-
-        let stubSource = MutableGroupSharpnessSource(
-            scores: [pA: 120, pB: 80, pC: 30],
-            folder: folder,
-            expectsSchedulerUpdates: true
-        )
-        stubSource.omittedAnalyses = [pC]
-
-        let coordinator = GroupSharpnessCoordinator()
-        await coordinator.sync(
-            source: stubSource,
-            generation: 1,
-            groupID: groupID,
-            memberIDs: [pA, pB, pC],
-            current: pA
-        )
-        #expect(coordinator.advisories.isEmpty)
-
-        // Emit a transient nil settlement for pC so scheduleTransientRetryIfNeeded() arms a retry.
-        // Hold the upcoming retry preparation so it suspends before returning.
-        stubSource.holdNextPreparation = true
-        stubSource.emit(
-            .settled(
-                key: stubSource.resultKey(for: pC),
-                request: stubSource.regionRequest(for: pC),
-                analysis: nil
-            )
-        )
-        try await eventually { stubSource.waiterCount == 1 }
-
-        // Start a same-ID shrink ([A, B, C] -> [B, C]) while the retry is suspended; the retry task
-        // gets cancelled while the shrink's own preparation is also held pending revision check.
-        stubSource.holdNextPreparation = true
-        stubSource.omittedAnalyses = []
-        let groupBC = makeGroup([pB, pC])
-        let shrinkTask = Task {
-            await coordinator.sync(
-                source: stubSource,
-                generation: 1,
-                groupID: groupID,
-                memberIDs: [pB, pC],
-                current: pB
-            )
-        }
-        try await eventually { stubSource.waiterCount == 2 }
-
-        // Unblock ONLY the cancelled earlier retry preparation; it must not clear `isPreparing`
-        // while the newer shrink preparation is still suspended.
-        stubSource.releaseOldestHeldPreparation()
-        try await Task.sleep(for: .milliseconds(30))
-
-        // Emitting a late event matching the retained key for pC while shrink is still suspended
-        // must buffer rather than publishing stale comparisons prematurely.
-        stubSource.emit(
-            .settled(
-                key: stubSource.resultKey(for: pC),
-                request: stubSource.regionRequest(for: pC),
-                analysis: stubSource.makeAnalysis(score: 30)
-            )
-        )
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(coordinator.advisories.isEmpty)
-        #expect(coordinator.advisories(for: groupBC).isEmpty)
-
-        // Completing the shrink preparation applies verified keys and publishes [pB: .best, pC: .soft].
-        stubSource.releaseHeldPreparation()
-        await shrinkTask.value
-        #expect(coordinator.advisories(for: groupBC) == [pB: .best, pC: .soft])
     }
 
     // MARK: - FolderPreparationCoordinator Background Scheduling & Lifecycle
@@ -1462,23 +1354,14 @@ private actor PrefetchAdmissionGate {
 private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
     private let scores: [PhotoIdentity: Double]
     private let folder: FolderIdentity
-    private let expectsUpdates: Bool
     var holdNextPreparation = false
-    var omittedAnalyses: Set<PhotoIdentity> = []
     private var waiters: [CheckedContinuation<Void, Never>] = []
-    private var eventContinuation: AsyncStream<SharpnessSchedulerEvent>.Continuation?
 
     var isWaitingInPreparation: Bool { !waiters.isEmpty }
-    var waiterCount: Int { waiters.count }
 
-    init(
-        scores: [PhotoIdentity: Double],
-        folder: FolderIdentity,
-        expectsSchedulerUpdates: Bool = false
-    ) {
+    init(scores: [PhotoIdentity: Double], folder: FolderIdentity) {
         self.scores = scores
         self.folder = folder
-        self.expectsUpdates = expectsSchedulerUpdates
     }
 
     func analyzeRegions(
@@ -1487,63 +1370,6 @@ private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
         nearby: [PhotoIdentity],
         onAutofocus: @escaping @Sendable (RegionSharpnessPathResult) -> Void
     ) async -> RegionSharpnessAnalysis? { nil }
-
-    func groupSharpnessEvents() async -> AsyncStream<SharpnessSchedulerEvent> {
-        AsyncStream { continuation in
-            self.eventContinuation = continuation
-        }
-    }
-
-    func emit(_ event: SharpnessSchedulerEvent) {
-        eventContinuation?.yield(event)
-    }
-
-    private func detailSource(for id: PhotoIdentity) -> DetailSource {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(folder.rawValue)-\(id.stem).jpg")
-        let revision = ThumbnailRevision(size: 100, modificationTime: .distantPast)
-        return DetailSource(url: url, revision: revision)
-    }
-
-    func regionRequest(for id: PhotoIdentity) -> RegionSharpnessRequest {
-        RegionSharpnessRequest(
-            jpeg: detailSource(for: id),
-            locationIdentity: folder.rawValue
-        )
-    }
-
-    func resultKey(for id: PhotoIdentity) -> SharpnessResultKey {
-        let source = detailSource(for: id)
-        return SharpnessResultKey(
-            folderSession: folder.rawValue,
-            photo: source.url,
-            revision: source.revision,
-            parametersVersion: 1,
-            mode: .scored
-        )
-    }
-
-    func makeAnalysis(score: Double) -> RegionSharpnessAnalysis {
-        RegionSharpnessAnalysis(
-            autofocus: .unavailable(
-                .noAutofocusMetadata(
-                    AutofocusMetadataEvidence(
-                        inspected: [], cameraMake: "Test", exifOrientation: 1)
-                )),
-            faces: .regions([
-                RegionSharpnessEvidence(
-                    kind: .face,
-                    groupIndex: 0,
-                    region: NormalizedRegion(x: 0.3, y: 0.2, width: 0.3, height: 0.4),
-                    score: RegionSharpnessScore(
-                        tenengradMeanSquare: score, sampledPixels: 64, sampledWidth: 8,
-                        sampledHeight: 8),
-                    unavailableBecause: nil)
-            ]),
-            acquisitionFailure: nil,
-            timings: RegionSharpnessTimings()
-        )
-    }
 
     func prepareGroupSharpness(
         members: [PhotoIdentity],
@@ -1558,23 +1384,42 @@ private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
         var analyses: [PhotoIdentity: RegionSharpnessAnalysis] = [:]
         for id in members {
             guard let score = scores[id] else { continue }
-            let key = resultKey(for: id)
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(folder.rawValue)-\(id.stem).jpg")
+            let key = SharpnessResultKey(
+                folderSession: folder.rawValue,
+                photo: url,
+                revision: ThumbnailRevision(size: 100, modificationTime: .distantPast),
+                parametersVersion: 1,
+                mode: .scored
+            )
             keyToPhotoID[key] = id
-            if !omittedAnalyses.contains(id) {
-                analyses[id] = makeAnalysis(score: score)
-            }
+            analyses[id] = RegionSharpnessAnalysis(
+                autofocus: .unavailable(
+                    .noAutofocusMetadata(
+                        AutofocusMetadataEvidence(
+                            inspected: [], cameraMake: "Test", exifOrientation: 1)
+                    )),
+                faces: .regions([
+                    RegionSharpnessEvidence(
+                        kind: .face,
+                        groupIndex: 0,
+                        region: NormalizedRegion(x: 0.3, y: 0.2, width: 0.3, height: 0.4),
+                        score: RegionSharpnessScore(
+                            tenengradMeanSquare: score, sampledPixels: 64, sampledWidth: 8,
+                            sampledHeight: 8),
+                        unavailableBecause: nil)
+                ]),
+                acquisitionFailure: nil,
+                timings: RegionSharpnessTimings()
+            )
         }
         return DetailGroupSharpnessPreparation(
             analyses: analyses,
             keyToPhotoID: keyToPhotoID,
             urlsByPhotoID: [:],
-            expectsSchedulerUpdates: expectsUpdates
+            expectsSchedulerUpdates: false
         )
-    }
-
-    func releaseOldestHeldPreparation() {
-        guard !waiters.isEmpty else { return }
-        waiters.removeFirst().resume()
     }
 
     func releaseHeldPreparation() {
