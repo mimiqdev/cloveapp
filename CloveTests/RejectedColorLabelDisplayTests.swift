@@ -76,7 +76,7 @@ struct RejectedColorLabelDisplayTests {
                 .environment(\.colorScheme, theme.appearance.colorScheme)
                 .environment(\.scenePhase, .active)
                 .environment(\.tapPickerTriggerRequest, box.trigger)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { box.tapFrames = $0 }
+                .onTapPickerFramesChange { box.tapFrames = $0 }
             }
         }
 
@@ -352,7 +352,7 @@ struct RejectedColorLabelDisplayTests {
                     .environment(\.hasFoldRegion, layoutCase.isDuoExpanded)
                     .environment(\.scenePhase, .active)
                     .environment(\.tapPickerTriggerRequest, box.trigger)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { box.tapFrames = $0 }
+                    .onTapPickerFramesChange { box.tapFrames = $0 }
                 }
             }
 
@@ -473,7 +473,7 @@ struct RejectedColorLabelDisplayTests {
                     .environment(\.cloveUserInterfaceIdiom, .pad)
                     .environment(\.scenePhase, .active)
                     .environment(\.tapPickerTriggerRequest, box.trigger)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { box.tapFrames = $0 }
+                    .onTapPickerFramesChange { box.tapFrames = $0 }
                     .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                         box.headerFrames = $0
                     }
@@ -633,7 +633,7 @@ struct RejectedColorLabelDisplayTests {
                 .environment(\.colorScheme, .light)
                 .environment(\.scenePhase, .active)
                 .environment(\.tapPickerTriggerRequest, box.trigger)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { box.tapFrames = $0 }
+                .onTapPickerFramesChange { box.tapFrames = $0 }
             }
         }
 
@@ -932,7 +932,7 @@ private final class PresentationBox {
 @MainActor
 @Observable
 private final class FrameTestBox {
-    var tapFrames: [String: CGRect] = [:]
+    @ObservationIgnored var tapFrames: [String: CGRect] = [:]
     var headerFrames: [String: CGRect] = [:]
     var trigger: TapPickerTriggerRequest?
     private var nonce = 0

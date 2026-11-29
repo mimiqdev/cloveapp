@@ -267,17 +267,39 @@ struct TapPickerTriggerRequest: Equatable {
     let nonce: Int
 }
 
-struct TapPickerFramesPreferenceKey: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
+@MainActor
+final class TapPickerFrameCollector {
+    private var entries: [UUID: (identifier: String, frame: CGRect)] = [:]
+    var onChange: @MainActor ([String: CGRect]) -> Void = { _ in }
 
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    func update(token: UUID, identifier: String, frame: CGRect) {
+        if let existing = entries[token], existing.identifier == identifier, existing.frame == frame
+        {
+            return
+        }
+        entries[token] = (identifier, frame)
+        emit()
+    }
+
+    func remove(token: UUID) {
+        guard entries.removeValue(forKey: token) != nil else { return }
+        emit()
+    }
+
+    private func emit() {
+        var frames: [String: CGRect] = [:]
+        frames.reserveCapacity(entries.count)
+        for entry in entries.values {
+            frames[entry.identifier] = entry.frame
+        }
+        onChange(frames)
     }
 }
 
 extension EnvironmentValues {
     @Entry var tapPickerController: TapPickerController? = nil
     @Entry var tapPickerTriggerRequest: TapPickerTriggerRequest? = nil
+    @Entry var tapPickerFrameCollector: TapPickerFrameCollector? = nil
 }
 
 private struct TapPickerContainerModifier<Trigger: Equatable>: ViewModifier {
@@ -377,13 +399,51 @@ extension View {
         modifier(TapPickerContainerModifier(dismissTrigger: 0, margin: margin, gap: gap))
     }
 
+    func onTapPickerFramesChange(_ action: @escaping @MainActor ([String: CGRect]) -> Void)
+        -> some View
+    {
+        modifier(TapPickerFramesObserverModifier(action: action))
+    }
+
     func reportTapPickerFrame(_ identifier: String) -> some View {
-        background {
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: TapPickerFramesPreferenceKey.self,
-                    value: [identifier: proxy.frame(in: .global)])
-            }
+        modifier(TapPickerFrameReporter(identifier: identifier))
+    }
+}
+
+private struct TapPickerFramesObserverModifier: ViewModifier {
+    @State private var collector = TapPickerFrameCollector()
+    let action: @MainActor ([String: CGRect]) -> Void
+
+    func body(content: Content) -> some View {
+        collector.onChange = action
+        return content.environment(\.tapPickerFrameCollector, collector)
+    }
+}
+
+private struct TapPickerFrameReporter: ViewModifier {
+    private struct ReportedFrame: Equatable {
+        let identifier: String
+        let frame: CGRect
+    }
+
+    @Environment(\.tapPickerFrameCollector) private var collector
+    let identifier: String
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        if let collector {
+            content
+                .onGeometryChange(for: ReportedFrame.self) { proxy in
+                    ReportedFrame(identifier: identifier, frame: proxy.frame(in: .global))
+                } action: { reported in
+                    collector.update(
+                        token: token, identifier: reported.identifier, frame: reported.frame)
+                }
+                .onDisappear {
+                    collector.remove(token: token)
+                }
+        } else {
+            content
         }
     }
 }

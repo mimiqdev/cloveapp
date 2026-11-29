@@ -42,6 +42,7 @@ struct DetailScreen: View {
 
     /// The auto-advance a mark started, waiting out its pause (PRD Auto-advance).
     @State private var autoAdvance = MarkAutoAdvance()
+    @State private var autoAdvanceOrigin: AutoAdvanceOrigin?
 
     /// Transient high-regret Undo toast shown after `Reject N unmarked` or filter-hiding marks.
     @State private var undoToast: DetailUndoToast?
@@ -131,18 +132,23 @@ struct DetailScreen: View {
         .accessibilityIdentifier(browsing.compareSession != nil ? "clove.compare" : "clove.detail")
         .onChange(of: browsing.compareSession != nil) { _, isComparing in
             if isComparing {
-                autoAdvance.cancel()
+                cancelAutoAdvance()
                 dismissTransientToasts()
             }
         }
         .onChange(of: settings.similarGroupsEnabled) { _, enabled in
             if !enabled {
-                autoAdvance.cancel()
+                cancelAutoAdvance()
                 dismissTransientToasts()
                 browsing.collapseGroup()
             }
         }
         .onChange(of: browsing.state.currentPhoto) { _, newPhoto in
+            if let origin = autoAdvanceOrigin,
+                origin.photo != newPhoto || origin.expandedGroup != browsing.expandedGroup
+            {
+                cancelAutoAdvance()
+            }
             if allReviewedToast != nil, newPhoto != allReviewedContextPhoto {
                 dismissAllReviewedToast()
             }
@@ -154,6 +160,11 @@ struct DetailScreen: View {
             }
         }
         .onChange(of: browsing.expandedGroup) { _, newGroup in
+            if let origin = autoAdvanceOrigin,
+                origin.photo != browsing.state.currentPhoto || origin.expandedGroup != newGroup
+            {
+                cancelAutoAdvance()
+            }
             if allReviewedToast != nil, newGroup != allReviewedContextExpandedGroup {
                 dismissAllReviewedToast()
             }
@@ -166,29 +177,35 @@ struct DetailScreen: View {
         }
         .onChange(of: browsing.state.route) { _, route in
             if route != .detail {
-                autoAdvance.cancel()
+                cancelAutoAdvance()
                 dismissTransientToasts()
             }
         }
         .onChange(of: browsing.state.folder) { _, _ in
+            cancelAutoAdvance()
             dismissTransientToasts()
         }
         .onChange(of: browsing.state.filter) { _, _ in
+            cancelAutoAdvance()
             dismissTransientToasts()
         }
         .onChange(of: browsing.labelFilter) { _, _ in
+            cancelAutoAdvance()
             dismissTransientToasts()
         }
         .onChange(of: browsing.metadataFilter) { _, _ in
+            cancelAutoAdvance()
             dismissTransientToasts()
         }
         .onChange(of: browsing.failureToastMessage != nil) { _, hasFailure in
             if hasFailure {
+                cancelAutoAdvance()
                 dismissTransientToasts()
             }
         }
         .onChange(of: browsing.canUndoMark) { _, canUndo in
             if !canUndo {
+                cancelAutoAdvance()
                 dismissUndoToast()
                 dismissAllReviewedToast()
             }
@@ -478,8 +495,24 @@ struct DetailScreen: View {
         schedule(plan)
     }
 
+    private func cancelAutoAdvance() {
+        autoAdvance.cancel()
+        autoAdvanceOrigin = nil
+    }
+
     private func schedule(_ plan: AutoAdvancePlan) {
+        guard plan.advances, let currentPhoto = browsing.state.currentPhoto else {
+            cancelAutoAdvance()
+            return
+        }
+        let origin = AutoAdvanceOrigin(
+            photo: currentPhoto, expandedGroup: browsing.expandedGroup)
+        autoAdvanceOrigin = origin
         autoAdvance.schedule(plan) { target in
+            guard browsing.state.currentPhoto == origin.photo,
+                browsing.expandedGroup == origin.expandedGroup
+            else { return }
+            autoAdvanceOrigin = nil
             switch target {
             case .stay:
                 if plan.exitsGroupFocus {
@@ -499,6 +532,11 @@ struct DetailScreen: View {
                 allReviewedContextExpandedGroup = browsing.expandedGroup
             }
         }
+    }
+
+    private struct AutoAdvanceOrigin: Equatable {
+        let photo: PhotoIdentity
+        let expandedGroup: GroupID?
     }
 
     /// C13's rules for this screen's settings.

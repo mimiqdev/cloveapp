@@ -552,11 +552,13 @@ extension CloveFlowTests {
         XCTAssertTrue(toggle.exists, "Settings had no similar-groups switch")
         // A SwiftUI row toggle only flips on its switch, which sits at the trailing edge; a tap
         // in the middle of the row lands on the label.
-        if switchValue(toggle) != (on ? "1" : "0") {
+        let expected = on ? "1" : "0"
+        if switchValue(toggle) != expected {
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            _ = wait(NSPredicate(format: "value == %@", expected), toggle, timeout: 3)
         }
         XCTAssertEqual(
-            switchValue(toggle), on ? "1" : "0",
+            switchValue(toggle), expected,
             "The similar-groups switch did not turn \(on ? "on" : "off")")
     }
 
@@ -639,11 +641,13 @@ extension CloveFlowTests {
     private func setMoveRejects(in app: XCUIApplication, on: Bool) {
         let toggle = scrollToSettingsControl("clove.settings.moveRejectsEnabled", in: app)
         XCTAssertTrue(toggle.exists, "Settings had no Move rejects switch")
-        if switchValue(toggle) != (on ? "1" : "0") {
+        let expected = on ? "1" : "0"
+        if switchValue(toggle) != expected {
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            _ = wait(NSPredicate(format: "value == %@", expected), toggle, timeout: 3)
         }
         XCTAssertEqual(
-            switchValue(toggle), on ? "1" : "0",
+            switchValue(toggle), expected,
             "The Move rejects switch did not turn \(on ? "on" : "off")")
     }
 
@@ -665,6 +669,7 @@ extension CloveFlowTests {
             XCTAssertTrue(toggle.waitForExistence(timeout: 5))
             if switchValue(toggle) == "1" {
                 toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+                _ = wait(NSPredicate(format: "value == %@", "0"), toggle, timeout: 3)
             }
             XCTAssertEqual(switchValue(toggle), "0")
         }

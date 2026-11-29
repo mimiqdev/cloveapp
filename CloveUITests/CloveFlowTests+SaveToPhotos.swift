@@ -190,15 +190,37 @@ extension CloveFlowTests {
             // FolderSaveBanner overlays Row 1 when location is lost; pick an eligible cell clear of
             // both the banner at the top and the batch bar at the bottom.
             let grid = element(app, "clove.grid").collectionViews.firstMatch
+            let banner = element(app, "clove.grid.saveState.failure")
             let batchBar = element(app, "clove.grid.batch")
             let eligible = element(app, "clove.grid.photo.mmq02695")
-            for _ in 0..<4
-            where !eligible.exists || !eligible.isHittable
-                || eligible.frame.maxY >= batchBar.frame.minY - 8
-            {
-                grid.swipeUp()
+            for _ in 0..<8 {
+                if !eligible.exists {
+                    grid.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                        .press(
+                            forDuration: 0.01,
+                            thenDragTo: grid.coordinate(
+                                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+                } else if banner.exists && eligible.frame.minY <= banner.frame.maxY + 8 {
+                    grid.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+                        .press(
+                            forDuration: 0.01,
+                            thenDragTo: grid.coordinate(
+                                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)))
+                } else if !eligible.isHittable || eligible.frame.maxY >= batchBar.frame.minY - 8 {
+                    grid.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                        .press(
+                            forDuration: 0.01,
+                            thenDragTo: grid.coordinate(
+                                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+                } else {
+                    break
+                }
             }
             XCTAssertTrue(eligible.waitForExistence(timeout: 5))
+            if banner.exists {
+                XCTAssertGreaterThan(eligible.frame.minY, banner.frame.maxY + 8)
+            }
+            XCTAssertLessThan(eligible.frame.maxY, batchBar.frame.minY - 8)
             eligible.tap()
             XCTAssertEqual(element(app, "clove.grid.batch.count").label, "1 selected")
             XCTAssertFalse(element(app, "clove.grid.batch.actions").isEnabled)
@@ -217,6 +239,7 @@ extension CloveFlowTests {
         XCTAssertTrue(confirmToggle.waitForExistence(timeout: 5))
         if (confirmToggle.value as? String) != "1" {
             confirmToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            _ = wait(NSPredicate(format: "value == %@", "1"), confirmToggle, timeout: 3)
         }
         XCTAssertEqual(confirmToggle.value as? String, "1")
 
