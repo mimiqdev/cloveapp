@@ -33,6 +33,10 @@ final class MoveRejectsFlow: Identifiable {
 
     var thumbnails: any GridThumbnailSource { browsing.thumbnails }
 
+    func displayOrientation(for photo: PhotoIdentity) -> PhotoDisplayOrientation {
+        browsing.displayOrientation(for: photo)
+    }
+
     init(browsing: BrowsingModel) { self.browsing = browsing }
 
     func planIfNeeded(configuration: RejectMoveConfiguration) async {

@@ -720,6 +720,11 @@ struct CompareView: View {
             onHandled()
             browsing.undoCompareMark()
             return .handled
+        case .rotate(let direction):
+            guard browsing.canMark else { return .handled }
+            onHandled()
+            browsing.rotatePhoto(session.activePhoto, direction: direction)
+            return .handled
         case .rating, .colourLabel, .nextRating, .reject:
             onHandled()
             let target = session.activePhoto
@@ -859,7 +864,8 @@ struct CompareView: View {
         } else {
             target.zoomMode =
                 sourceIsFullRes
-                ? .fullResolution(anchor: snapshot.anchor, size: target.shown?.fullResolutionPixels)
+                ? .fullResolution(
+                    anchor: snapshot.anchor, size: target.displayedFullResolutionPixels)
                 : .manual
             target.commandedScale = converted
             target.anchor = snapshot.anchor
@@ -1067,6 +1073,7 @@ private final class ComparePaneController {
     var upgradeToken: UUID?
     var zoomReportTask: Task<Void, Never>?
     var screenPixels: Int = 2400
+    var displayOrientation: PhotoDisplayOrientation = .identity
     let progressiveDecode = RawProgressiveDecodeController()
 
     init(side: CompareSide) {
@@ -1083,11 +1090,15 @@ private final class ComparePaneController {
         progressiveDecode.reset()
     }
 
+    var displayedFullResolutionPixels: CGSize? {
+        shown?.fullResolutionPixels.map(displayOrientation.transformedSize)
+    }
+
     var isScaleAtFullResolution: Bool {
         DetailProgressiveDecodeSupport.isAtOrAboveFullResolution(
             scale: scale,
             zoomModeIsFullResolution: zoomMode.isFullResolution,
-            fullResolutionPixels: shown?.fullResolutionPixels,
+            fullResolutionPixels: displayedFullResolutionPixels,
             viewSize: viewSize,
             screenScale: displayScale)
     }
@@ -1100,7 +1111,7 @@ private final class ComparePaneController {
         DetailProgressiveDecodeSupport.showsProgressiveState(
             scale: scale,
             zoomModeIsFullResolution: zoomMode.isFullResolution,
-            fullResolutionPixels: shown?.fullResolutionPixels,
+            fullResolutionPixels: displayedFullResolutionPixels,
             viewSize: viewSize,
             screenScale: displayScale,
             isFullResolutionUpgradeInFlight: isFullResolutionUpgradeInFlight,
@@ -1120,12 +1131,13 @@ private final class ComparePaneController {
 
     var pixelSizeOfShown: CGSize {
         guard let shown else { return .zero }
-        return CGSize(width: CGFloat(shown.width), height: CGFloat(shown.height))
+        return displayOrientation.transformedSize(
+            CGSize(width: CGFloat(shown.width), height: CGFloat(shown.height)))
     }
 
     var nativeFullResolutionScale: CGFloat? {
-        guard viewSize.width > 0, viewSize.height > 0, let shown else { return nil }
-        let pixels = shown.fullResolutionPixels ?? pixelSizeOfShown
+        guard viewSize.width > 0, viewSize.height > 0, shown != nil else { return nil }
+        let pixels = displayedFullResolutionPixels ?? pixelSizeOfShown
         guard pixels.width > 0, pixels.height > 0 else { return nil }
         return DetailZoom.fullResolutionTarget(
             nativePixels: pixels, shownPixels: pixels, viewSize: viewSize,
@@ -1134,7 +1146,7 @@ private final class ComparePaneController {
 
     var isAtFullResolution: Bool {
         if zoomMode.isFullResolution { return true }
-        guard let shown, viewSize.width > 0, let pixels = shown.fullResolutionPixels else {
+        guard viewSize.width > 0, let pixels = displayedFullResolutionPixels else {
             return scale > DetailFitScale.tolerance
         }
         let target = DetailZoom.fullResolutionScale(
@@ -1147,7 +1159,7 @@ private final class ComparePaneController {
         if scale <= DetailFitScale.tolerance {
             return AppLocalization.string("Fit", language: language)
         }
-        if let shown, viewSize.width > 0, let pixels = shown.fullResolutionPixels,
+        if viewSize.width > 0, let pixels = displayedFullResolutionPixels,
             DetailZoom.isFullResolution(
                 scale: scale, nativePixels: pixels, viewSize: viewSize,
                 screenScale: displayScale)
@@ -1262,7 +1274,19 @@ private struct ComparePaneView: View {
             controller.cancelTasks()
             controller.inspectedFocusRegionID = nil
             controller.focusAnalysisID = UUID()
-            controller.focusRegionState = DetailFocusRegionState()
+            let orientation = currentDisplayOrientation
+            controller.displayOrientation = orientation
+            controller.focusRegionState = DetailFocusRegionState(displayOrientation: orientation)
+        }
+        .onChange(of: currentDisplayOrientation, initial: true) { oldOrientation, newOrientation in
+            let wasShowingSamePhoto = controller.loadedPhotoID == photoID
+            let didRotateSamePhoto =
+                wasShowingSamePhoto && controller.displayOrientation != newOrientation
+            controller.displayOrientation = newOrientation
+            controller.focusRegionState.setOrientation(newOrientation)
+            if didRotateSamePhoto || (wasShowingSamePhoto && oldOrientation != newOrientation) {
+                resetZoomAfterRotation()
+            }
         }
         .onChange(of: hasFolderLocationLoss) { _, isLost in
             guard controller.isShowingProgressiveZoomState else { return }
@@ -1359,12 +1383,21 @@ private struct ComparePaneView: View {
         .accessibilityIdentifier("\(identifierPrefix).header")
     }
 
+    private var currentDisplayOrientation: PhotoDisplayOrientation {
+        PhotoDisplayOrientation(
+            base: photo?.exifOrientation ?? .up,
+            effective: PhotoOrientation.effective(
+                override: marks.orientation,
+                exifBase: photo?.exifOrientation ?? .up))
+    }
+
     @ViewBuilder
     private var paneStage: some View {
         let shownPixels: CGImage? =
             switch controller.phase {
-            case .placeholder(let preview): preview
-            case .shown: controller.shown?.image
+            case .placeholder(let preview): preview.map(currentDisplayOrientation.orientedImage)
+            case .shown:
+                controller.shown.map { currentDisplayOrientation.orientedImage($0.image) }
             case .unavailable, .deferred: nil
             }
 
@@ -1376,7 +1409,7 @@ private struct ComparePaneView: View {
         ZStack {
             DetailZoomView(
                 image: shownPixels,
-                fullResolutionPixels: controller.shown?.fullResolutionPixels,
+                fullResolutionPixels: controller.displayedFullResolutionPixels,
                 command: controller.command,
                 doubleTapZoomEnabled: settings.doubleTap != .off,
                 rules: MarkingInputRules(settings: settings),
@@ -1626,7 +1659,7 @@ private struct ComparePaneView: View {
                     if openingCapture.isFullResolution {
                         controller.zoomMode = .fullResolution(
                             anchor: openingCapture.anchor,
-                            size: image.fullResolutionPixels
+                            size: controller.displayedFullResolutionPixels
                         )
                     } else {
                         controller.zoomMode = .manual
@@ -1646,7 +1679,7 @@ private struct ComparePaneView: View {
         if case .fullResolution(let chosen, let targetSize) = controller.zoomMode,
             controller.viewSize.width > 0
         {
-            if let pixels = image.fullResolutionPixels,
+            if let pixels = controller.displayedFullResolutionPixels,
                 let target = DetailZoom.retargetedFullResolutionScale(
                     from: targetSize,
                     to: pixels,
@@ -1719,7 +1752,7 @@ private struct ComparePaneView: View {
         if !DetailProgressiveDecodeSupport.shouldRetainProgressiveDecodeAboveFit(
             scale: newScale,
             zoomModeIsFullResolution: controller.zoomMode.isFullResolution,
-            fullResolutionPixels: controller.shown?.fullResolutionPixels,
+            fullResolutionPixels: controller.displayedFullResolutionPixels,
             viewSize: controller.viewSize,
             screenScale: controller.displayScale,
             isFullResolutionUpgradeInFlight: controller.isFullResolutionUpgradeInFlight)
@@ -1739,7 +1772,7 @@ private struct ComparePaneView: View {
         if !DetailProgressiveDecodeSupport.shouldRetainProgressiveDecodeAboveFit(
             scale: controller.scale,
             zoomModeIsFullResolution: controller.zoomMode.isFullResolution,
-            fullResolutionPixels: controller.shown?.fullResolutionPixels,
+            fullResolutionPixels: controller.displayedFullResolutionPixels,
             viewSize: controller.viewSize,
             screenScale: controller.displayScale,
             isFullResolutionUpgradeInFlight: controller.isFullResolutionUpgradeInFlight)
@@ -1836,20 +1869,32 @@ private struct ComparePaneView: View {
         }
     }
 
+    private func resetZoomAfterRotation() {
+        guard
+            controller.scale > DetailFitScale.tolerance || controller.zoomMode.isFullResolution
+                || (controller.probe.container?.isZoomed ?? false)
+        else { return }
+        resetZoomToFit()
+    }
+
+    private func resetZoomToFit() {
+        controller.inspectedFocusRegionID = nil
+        controller.keptZoom = nil
+        controller.zoomMode = .fit
+        controller.upgradeTask?.cancel()
+        controller.upgradeTask = nil
+        controller.upgradeRequest = nil
+        controller.upgradeToken = nil
+        controller.progressiveDecode.reset()
+        controller.issueZoom(.fit)
+        onViewportChanged(DetailZoomSnapshot(scale: 1, anchor: .centre))
+    }
+
     private func handleDoubleTap(at tap: DetailDoubleTapLocation) {
         guard settings.doubleTap != .off else { return }
         guard controller.scale <= DetailFitScale.tolerance && !controller.zoomMode.isFullResolution
         else {
-            controller.inspectedFocusRegionID = nil
-            controller.keptZoom = nil
-            controller.zoomMode = .fit
-            controller.upgradeTask?.cancel()
-            controller.upgradeTask = nil
-            controller.upgradeRequest = nil
-            controller.upgradeToken = nil
-            controller.progressiveDecode.reset()
-            controller.issueZoom(.fit)
-            onViewportChanged(DetailZoomSnapshot(scale: 1, anchor: .centre))
+            resetZoomToFit()
             return
         }
         guard controller.shown != nil, controller.loadedPhotoID == photoID else { return }
@@ -1877,9 +1922,10 @@ private struct ComparePaneView: View {
     private func inspectFullResolution(at anchor: UnitPoint) {
         guard let shown = controller.shown else { return }
         let chosen = DetailZoomAnchor(x: anchor.x, y: anchor.y)
-        controller.zoomMode = .fullResolution(anchor: chosen, size: shown.fullResolutionPixels)
+        let nativePixels = controller.displayedFullResolutionPixels
+        controller.zoomMode = .fullResolution(anchor: chosen, size: nativePixels)
         if let target = DetailZoom.fullResolutionTarget(
-            nativePixels: shown.fullResolutionPixels,
+            nativePixels: nativePixels,
             shownPixels: controller.pixelSizeOfShown,
             viewSize: controller.viewSize,
             screenScale: controller.displayScale,
@@ -1919,11 +1965,13 @@ private struct ComparePaneView: View {
     private func loadFocusRegions(for targetID: PhotoIdentity) async {
         let analysisID = UUID()
         controller.focusAnalysisID = analysisID
+        let orientation = currentDisplayOrientation
+        controller.displayOrientation = orientation
         guard showsFocusRegions else {
-            controller.focusRegionState = DetailFocusRegionState()
+            controller.focusRegionState = DetailFocusRegionState(displayOrientation: orientation)
             return
         }
-        controller.focusRegionState.begin(for: targetID)
+        controller.focusRegionState.begin(for: targetID, orientation: orientation)
         guard let source = images as? DetailRegionSharpnessSource else {
             controller.focusRegionState.finish(nil, for: targetID)
             return
@@ -2232,6 +2280,10 @@ private final class CompareKeyResponderView: UIView {
         priorityCommand(
             input: "z", modifierFlags: .command, action: #selector(handleUndoKeyCommand)),
         priorityCommand(
+            input: "]", modifierFlags: .command, action: #selector(handleRotateRightKeyCommand)),
+        priorityCommand(
+            input: "[", modifierFlags: .command, action: #selector(handleRotateLeftKeyCommand)),
+        priorityCommand(
             input: UIKeyCommand.inputEscape, modifierFlags: [],
             action: #selector(handleEscapeKeyCommand)),
         priorityCommand(
@@ -2314,6 +2366,14 @@ private final class CompareKeyResponderView: UIView {
 
     @objc private func handleUndoKeyCommand() {
         _ = onMarkingKey?(.undo)
+    }
+
+    @objc private func handleRotateRightKeyCommand() {
+        _ = onMarkingKey?(.rotate(.clockwise))
+    }
+
+    @objc private func handleRotateLeftKeyCommand() {
+        _ = onMarkingKey?(.rotate(.counterClockwise))
     }
 
     @objc private func handleEscapeKeyCommand() {

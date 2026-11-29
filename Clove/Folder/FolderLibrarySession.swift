@@ -457,6 +457,7 @@ final class FolderLibrarySession: FolderLibrary {
                 store.setTime(photo.time, for: restored.identity)
                 store.setMarks(photo.marks, for: restored.identity)
                 store.setFilterMetadata(photo.metadata, for: restored.identity)
+                store.setEXIFOrientation(photo.exifOrientation, for: restored.identity)
             }
             movedRejectIdentities.remove(restored.identity)
         }
@@ -917,6 +918,7 @@ final class FolderLibrarySession: FolderLibrary {
             // never released under one (G1 preview and folder-access rows).
             await pipeline.close()
         }
+        await MainActor.run { PhotoDisplayOrientation.clearCache() }
         if case .success(let stores) = await resolvedStores() {
             await stores.writes.drain()
             await recordEntryProgress(lastViewed: lastViewedPhoto)
@@ -1147,6 +1149,7 @@ final class FolderLibrarySession: FolderLibrary {
                 store.setTime(time, for: set.id)
                 store.setCameraBody(cached.cameraBody, for: set.id)
                 store.setFilterMetadata(cached.filterMetadata, for: set.id)
+                store.setEXIFOrientation(cached.exifOrientation, for: set.id)
             } else if let read = metadataReads[set.photoSet.primary.url] {
                 let time = Self.timeState(for: read.outcome, in: timeZone)
                 times[set.id] = time
@@ -1164,6 +1167,9 @@ final class FolderLibrarySession: FolderLibrary {
                             lens: metadata.lens.value,
                             focalLengthMillimetres: metadata.effectiveFocalLengthMillimetres),
                         for: set.id)
+                    let exifOrientation =
+                        PhotoOrientation(rawValue: Int(metadata.exifOrientation.rawValue)) ?? .up
+                    store.setEXIFOrientation(exifOrientation, for: set.id)
                 }
             }
         }
@@ -1814,6 +1820,7 @@ final class FolderLibrarySession: FolderLibrary {
             }
             sharpnessResults?.releaseMemory()
             await detailPipeline?.releaseCachedImages()
+            await MainActor.run { PhotoDisplayOrientation.clearCache() }
         }
         if event.contains(.critical) {
             isPausedForMemoryPressure = true

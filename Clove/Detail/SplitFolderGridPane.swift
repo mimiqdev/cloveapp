@@ -54,6 +54,7 @@ struct SplitFolderGridPane: View {
                     shownPhotos: Set(browsing.photos.map(\.id)),
                     selection: [],
                     thumbnails: thumbnails,
+                    photoOrientations: browsing.displayOrientations,
                     isSelectingEmpty: false,
                     placeholderCount: browsing.visibleReadingProgress.map {
                         $0.total == 0 ? 9 : max($0.total - $0.read, 0)

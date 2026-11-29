@@ -47,6 +47,9 @@ struct GridCollectionView: UIViewRepresentable {
     /// The thumbnails and companion badges the cells draw (PRD Grid, P0-03).
     let thumbnails: any GridThumbnailSource
 
+    /// Effective display orientations for shown and peeking grid photos.
+    var photoOrientations: [PhotoIdentity: PhotoDisplayOrientation] = [:]
+
     var isSelectingEmpty = false
     var placeholderCount = 0
     /// Duo uses six columns in the grid and two beside a focused photo.
@@ -159,6 +162,7 @@ struct GridCollectionView: UIViewRepresentable {
         context.coordinator.completeGroupUnfold = completeGroupUnfold
         context.coordinator.apply(
             sections: sections, groups: groups, shownPhotos: shownPhotos,
+            photoOrientations: photoOrientations,
             currentPhoto: currentPhoto, selection: selection,
             sizeClass: context.environment.horizontalSizeClass,
             verticalSizeClass: context.environment.verticalSizeClass,
@@ -357,6 +361,7 @@ extension GridCollectionView {
         private var items: [GridCellItem] = []
         private var groups: [BrowsingGroup] = []
         private var shownPhotos: Set<PhotoIdentity> = []
+        private var photoOrientations: [PhotoIdentity: PhotoDisplayOrientation] = [:]
         private var selection: Set<PhotoIdentity>
         private var itemsByID: [GridCellItem.ID: GridCellItem] = [:]
         private var trayPositionsByID: [GridCellItem.ID: GridGroupTrayPosition] = [:]
@@ -623,12 +628,19 @@ extension GridCollectionView {
             let registration = UICollectionView.CellRegistration<GridPhotoCell, GridCellItem.ID> {
                 [weak self] cell, _, id in
                 guard let self, let item = self.itemsByID[id] else { return }
+                let peekingIDs =
+                    (item.group?.isCover == true) ? (item.group?.peekingPhotos ?? []) : []
+                let cellPeekingOrientations = Dictionary(
+                    uniqueKeysWithValues: peekingIDs.compactMap { pid in
+                        self.photoOrientations[pid].map { (pid, $0) }
+                    })
                 cell.configure(
                     with: item, isSelected: self.showsSelected(item),
                     isCurrent: self.highlightsCurrentPhoto && self.highlightedCellID == item.id,
                     isSelecting: self.isSelecting,
                     trayPosition: self.trayPositionsByID[id],
                     stackCardToken: self.stackCardToken,
+                    peekingOrientations: cellPeekingOrientations,
                     thumbnails: self.thumbnails,
                     theme: self.theme,
                     language: self.language
@@ -715,7 +727,9 @@ extension GridCollectionView {
         /// current photo into view (issue #309).
         func apply(
             sections newSections: [GridSection], groups newGroups: [BrowsingGroup],
-            shownPhotos newShownPhotos: Set<PhotoIdentity>, currentPhoto: PhotoIdentity?,
+            shownPhotos newShownPhotos: Set<PhotoIdentity>,
+            photoOrientations newPhotoOrientations: [PhotoIdentity: PhotoDisplayOrientation],
+            currentPhoto: PhotoIdentity?,
             selection newSelection: Set<PhotoIdentity>, sizeClass: UserInterfaceSizeClass?,
             verticalSizeClass: UserInterfaceSizeClass?,
             theme newTheme: CloveTheme,
@@ -726,6 +740,8 @@ extension GridCollectionView {
         ) {
             guard let collectionView, let dataSource else { return }
             let newItems = newSections.flatMap(\.cells)
+            let previousOrientations = photoOrientations
+            photoOrientations = newPhotoOrientations
             let wasEmpty = items.isEmpty
             let oldAreGroupsUnfolded = areGroupsUnfolded
             areGroupsUnfolded = newAreGroupsUnfolded
@@ -787,6 +803,14 @@ extension GridCollectionView {
                 let restyled = items.compactMap { item in
                     if highlightChanged && highlightCells.contains(item.id) { return item.id }
                     if previousTrayPositions[item.id] != newTrayPositions[item.id] {
+                        return item.id
+                    }
+                    let peekingChanged =
+                        item.group?.isCover == true
+                        && (item.group?.peekingPhotos ?? []).contains {
+                            previousOrientations[$0] != newPhotoOrientations[$0]
+                        }
+                    if peekingChanged {
                         return item.id
                     }
                     return !styleChanged && before.showsSelected(item) == after.showsSelected(item)
@@ -868,6 +892,13 @@ extension GridCollectionView {
                 guard let old = previousByID[item.id] else { return nil }
                 if old != item || styleChanged
                     || previousTrayPositions[item.id] != newTrayPositions[item.id]
+                {
+                    return item.id
+                }
+                if item.group?.isCover == true,
+                    (item.group?.peekingPhotos ?? []).contains(where: {
+                        previousOrientations[$0] != newPhotoOrientations[$0]
+                    })
                 {
                     return item.id
                 }

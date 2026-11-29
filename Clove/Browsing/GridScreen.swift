@@ -643,6 +643,7 @@ struct GridScreen: View {
                     groups: browsing.groups, shownPhotos: Set(browsing.photos.map(\.id)),
                     selection: browsing.state.selection,
                     thumbnails: thumbnails,
+                    photoOrientations: browsing.displayOrientations,
                     isSelectingEmpty: selectsEmpty,
                     placeholderCount: browsing.visibleReadingProgress.map {
                         $0.total == 0 ? 9 : max($0.total - $0.read, 0)

@@ -52,9 +52,12 @@ struct DetailPhotoFrame: View {
     /// The photo's grid thumbnail, or the empty frame while it loads or fails.
     @ViewBuilder private var pixels: some View {
         if let thumbnail {
-            Image(decorative: thumbnail, scale: 1)
-                .resizable()
-                .scaledToFill()
+            Image(
+                decorative: PhotoDisplayOrientation(photo: photo).orientedImage(thumbnail),
+                scale: 1
+            )
+            .resizable()
+            .scaledToFill()
         } else {
             Rectangle().fill(Color.clove.surface.card)
         }

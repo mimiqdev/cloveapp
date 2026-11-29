@@ -778,6 +778,9 @@ struct DetailFilmstrip: View {
         let isDimmed = active.visibleMembers.allSatisfy(\.marks.isRejected)
         let peekingIDs = GridDisplay.peekingPhotos(
             cover: active.representative.id, visibleMembers: active.visibleMembers)
+        let membersByID = Dictionary(
+            uniqueKeysWithValues: active.visibleMembers.map { ($0.id, $0) })
+        let peekingPhotos = peekingIDs.compactMap { membersByID[$0] }
 
         return Button {
             if expandedGroup != nil
@@ -799,7 +802,7 @@ struct DetailFilmstrip: View {
             ) {
                 FilmstripGroupStack(
                     cover: active.representative,
-                    peekingIDs: peekingIDs,
+                    peekingPhotos: peekingPhotos,
                     isDimmed: isDimmed,
                     visibleCount: active.visibleMembers.count,
                     thumbnailWidth: metrics.thumbnailWidth,
@@ -936,7 +939,7 @@ private struct GroupScrollTrigger: Equatable {
 
 private struct FilmstripGroupStack: View {
     let cover: GridPhoto
-    let peekingIDs: [PhotoIdentity]
+    let peekingPhotos: [GridPhoto]
     let isDimmed: Bool
     let visibleCount: Int
     let thumbnailWidth: CGFloat
@@ -945,10 +948,16 @@ private struct FilmstripGroupStack: View {
     let thumbnails: any GridThumbnailSource
     @State private var peekingThumbnails: [PhotoIdentity: CGImage] = [:]
 
+    private var peekingIDs: [PhotoIdentity] { peekingPhotos.map(\.id) }
+
     var body: some View {
         GroupStack(
             peek: peek,
-            peekingImages: peekingIDs.map { peekingThumbnails[$0] },
+            peekingImages: peekingPhotos.map { member in
+                peekingThumbnails[member.id].map {
+                    PhotoDisplayOrientation(photo: member).orientedImage($0)
+                }
+            },
             cardBacking: Color.clove.bg.stage,
             isDimmed: isDimmed
         ) {

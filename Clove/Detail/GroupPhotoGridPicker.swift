@@ -201,9 +201,12 @@ private struct GroupPhotoGridPickerCell: View {
         GeometryReader { geometry in
             ZStack {
                 if let thumbnail {
-                    Image(decorative: thumbnail, scale: 1)
-                        .resizable()
-                        .scaledToFill()
+                    Image(
+                        decorative: PhotoDisplayOrientation(photo: photo).orientedImage(thumbnail),
+                        scale: 1
+                    )
+                    .resizable()
+                    .scaledToFill()
                 } else if isUnavailable {
                     VStack(spacing: 2) {
                         Text((photo.fileName as NSString).pathExtension.uppercased())

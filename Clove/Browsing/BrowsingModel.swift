@@ -1,5 +1,7 @@
 import CloveCore
+import CloveImaging
 import Foundation
+import ImageIO
 import Observation
 
 /// The browsing state every screen reads and changes (PRD P0-13, P0-14).
@@ -234,7 +236,10 @@ final class BrowsingModel {
     }
 
     /// The latest marking action's optional detail return photo and before/after snapshots form one undo step.
-    private var markUndo: MarkUndoStep?
+    private var markUndo: MarkUndoStep? {
+        didSet { markUndoRevision += 1 }
+    }
+    private(set) var markUndoRevision = 0
     private(set) var lastMoveUndo: Result<RejectMoveUndoResult, any Error>?
 
     /// The copy for a mark whose write failed, and for marks a sidecar would not give up
@@ -919,6 +924,23 @@ final class BrowsingModel {
             edits: edits)
     }
 
+    /// Rotates every selected target 90 degrees from its current effective orientation and records
+    /// a single batch undo step restoring each photo's exact prior orientation state.
+    func rotateBatch(_ direction: RotationDirection) {
+        guard canMark else { return }
+        let targets = batchTargets
+        guard !targets.isEmpty else { return }
+        let items = targets.map { target -> (MarkChange, PhotoIdentity) in
+            let next = effectiveOrientation(for: target.id).rotated(direction)
+            return (MarkChange.orientation(next), target.id)
+        }
+        let edits = requestBatch(items)
+        submit(.batch(edits))
+        markUndo = MarkUndoStep(
+            photo: state.route == .detail ? state.currentPhoto : nil,
+            edits: edits)
+    }
+
     // MARK: - Batch rename
 
     private(set) var isRenaming = false
@@ -1162,10 +1184,50 @@ final class BrowsingModel {
         return storedPhotos[index].marks
     }
 
+    /// Scan-time EXIF orientation baseline for `photo`, defaulting to `.up` before reads land.
+    func exifOrientation(for photo: PhotoIdentity) -> PhotoOrientation {
+        guard let index = photoIndices[photo] else { return .up }
+        return storedPhotos[index].exifOrientation
+    }
+
+    /// Effective display orientation for `photo`, combining any override with the EXIF baseline.
+    func effectiveOrientation(for photo: PhotoIdentity) -> PhotoOrientation {
+        PhotoOrientation.effective(
+            override: shownMarks(for: photo).orientation,
+            exifBase: exifOrientation(for: photo))
+    }
+
+    /// Paired baseline and effective orientations for bitmap, pixel size, and focus-region transforms.
+    func displayOrientation(for photo: PhotoIdentity) -> PhotoDisplayOrientation {
+        PhotoDisplayOrientation(
+            base: exifOrientation(for: photo),
+            effective: effectiveOrientation(for: photo))
+    }
+
+    /// Relative ImageIO orientation transform needed to render `photo`'s EXIF-oriented preview as
+    /// its effective orientation without re-decoding source pixels.
+    func orientationDelta(for photo: PhotoIdentity) -> CGImagePropertyOrientation {
+        ImageOrientationTransform.deltaOrientation(
+            from: exifOrientation(for: photo).cgOrientation,
+            to: effectiveOrientation(for: photo).cgOrientation)
+    }
+
+    /// Effective display orientations keyed by identity for visible photos.
+    var displayOrientations: [PhotoIdentity: PhotoDisplayOrientation] {
+        Dictionary(uniqueKeysWithValues: photos.map { ($0.id, PhotoDisplayOrientation(photo: $0)) })
+    }
+
     /// Inputs check admission before planning auto-advance as well as before submitting a mark.
     var canMark: Bool {
         !isRenaming && !isMovingRejects && !isChangingFolder && !hasLeftFolder
             && folderLocationLoss == nil
+    }
+
+    /// Rotates a single photo 90 degrees without triggering auto-advance or changing review counts.
+    func rotatePhoto(_ photo: PhotoIdentity, direction: RotationDirection) {
+        guard canMark else { return }
+        let next = effectiveOrientation(for: photo).rotated(direction)
+        apply(MarkChange.orientation(next), to: photo)
     }
 
     /// Shows the requested mark, submits its write before returning to the input handler, and
@@ -1489,6 +1551,7 @@ final class BrowsingModel {
         // destination keeps the user on the old folder while C4 drains (G1 keeps the scope until
         // the work ends, but that is not something the user has to watch).
         if let lastViewed = state.currentPhoto { library.setEntryResumePhoto(lastViewed) }
+        PhotoDisplayOrientation.clearCache()
         compareSession = nil
         expandedGroup = nil
         groupingProgress = .idle
@@ -1849,6 +1912,13 @@ final class BrowsingModel {
                         allPlacedPhotos[placedIndex].metadata = updated.metadata
                     }
                 }
+                if storedPhotos[index].exifOrientation != updated.exifOrientation {
+                    storedPhotos[index].exifOrientation = updated.exifOrientation
+                    ordering.setEXIFOrientation(updated.exifOrientation, for: updated.id)
+                    if let placedIndex = placedPhotoIndices[updated.id] {
+                        allPlacedPhotos[placedIndex].exifOrientation = updated.exifOrientation
+                    }
+                }
             }
             refilterPhotos()
             if markChanges.marksChanged { updateSidebarCountsIfNeeded() }
@@ -1883,6 +1953,10 @@ final class BrowsingModel {
                     if placedPhotoIndices[updated.id] != nil {
                         placedMetadataChanged = true
                     }
+                }
+                if storedPhotos[index].exifOrientation != updated.exifOrientation {
+                    storedPhotos[index].exifOrientation = updated.exifOrientation
+                    ordering.setEXIFOrientation(updated.exifOrientation, for: updated.id)
                 }
             }
             var inserted: [GridPhoto] = []

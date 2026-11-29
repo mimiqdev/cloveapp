@@ -975,6 +975,8 @@ struct AppLocalizationTests {
                 "展开相似连拍组 · 上推收起",
                 "展開相似連拍組 · 上推收起"
             ),
+            ("Rotate Right", "Rotate Right", "向右旋转", "向右旋轉"),
+            ("Rotate Left", "Rotate Left", "向左旋转", "向左旋轉"),
         ]
         for pair in pairs {
             #expect(AppLocalization.string(pair.key, language: .english) == pair.en)

@@ -115,6 +115,9 @@ public struct MarkingInputRules: Hashable, Sendable {
             return .nextPhoto
         case .undo:
             return .undo
+        case .rotate(let direction):
+            guard allowsMarking else { return .noChange }
+            return .rotate(direction)
         case .toggleGroupFocus:
             return .toggleGroupFocus
         case .collapseGroup:
