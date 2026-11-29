@@ -200,6 +200,7 @@ extension CloveFlowTests {
         XCTAssertTrue(confirmToggle.waitForExistence(timeout: 5))
         if (confirmToggle.value as? String) != "1" {
             confirmToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            _ = wait(NSPredicate(format: "value == %@", "1"), confirmToggle, timeout: 3)
         }
         XCTAssertEqual(confirmToggle.value as? String, "1")
 

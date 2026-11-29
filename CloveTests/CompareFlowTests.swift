@@ -311,7 +311,7 @@ struct CompareFlowTests {
                 DetailScreen(browsing: model, images: SampleDetailImages())
                     .environment(store)
                     .environment(\.isDuoCover, env.isDuoCover)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                    .onTapPickerFramesChange {
                         tapFrames.frames = $0
                     }
             }
@@ -413,7 +413,7 @@ struct CompareFlowTests {
         let host = UIHostingController(
             rootView: DetailScreen(browsing: model, images: SampleDetailImages())
                 .environment(store)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     tapFrames.frames = $0
                 })
         let window = UIWindow(windowScene: scene)
@@ -484,7 +484,7 @@ struct CompareFlowTests {
                 .environment(store)
                 .environment(\.cloveUserInterfaceIdiom, .pad)
                 .environment(\.isDuoExpanded, false)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     tapFrames.frames = $0
                 })
         let window = UIWindow(windowScene: scene)
@@ -1072,6 +1072,7 @@ struct CompareFlowTests {
         images.releasePreview(for: p3)
         try await waitUntil {
             images.delivered.contains { $0.0 == p3 && $0.1 == .screenRender }
+                && (images.latestDeliveredImages[p3].map { paneB.displayedImage === $0 } ?? false)
                 && !self.findFocusControls(in: paneB).isEmpty
                 && framesBox.frames["clove.compare.paneB.limitation"] != nil
                 && paneB.isZoomed
@@ -1100,6 +1101,7 @@ struct CompareFlowTests {
         images.releasePreview(for: p4)
         try await waitUntil {
             images.delivered.contains { $0.0 == p4 && $0.1 == .screenRender }
+                && (images.latestDeliveredImages[p4].map { paneB.displayedImage === $0 } ?? false)
                 && paneB.isZoomed
         }
         let p4Pixels = try #require(paneB.displayedImage)
@@ -1530,7 +1532,7 @@ struct CompareFlowTests {
                         .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                             headerFrames.frames = $0
                         }
-                        .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                        .onTapPickerFramesChange {
                             tapFrames.frames = $0
                         }))
             host.traitOverrides.horizontalSizeClass = surface.horizontal
@@ -1651,7 +1653,7 @@ struct CompareFlowTests {
                 DetailScreen(browsing: model, images: SampleDetailImages())
                     .environment(store)
                     .environment(\.cloveUserInterfaceIdiom, .pad)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                    .onTapPickerFramesChange {
                         tapFrames.frames = $0
                     }))
         host.traitOverrides.horizontalSizeClass = .regular
@@ -1740,7 +1742,7 @@ struct CompareFlowTests {
                         .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                             headerFrames.frames = $0
                         }
-                        .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                        .onTapPickerFramesChange {
                             tapFrames.frames = $0
                         }))
             host.overrideUserInterfaceStyle = theme.appearance == .light ? .light : .dark
@@ -2403,6 +2405,7 @@ private final class CompareColdSwitchDetailImages: DetailImageSource, DetailRegi
     private(set) var placeholderRequests: [PhotoIdentity] = []
     private(set) var requests: [(PhotoIdentity, DetailPixelRequest.Need)] = []
     private(set) var delivered: [(PhotoIdentity, DetailPixelRequest.Need)] = []
+    private(set) var latestDeliveredImages: [PhotoIdentity: CGImage] = [:]
 
     private var pendingPlaceholders: [PhotoIdentity: [CheckedContinuation<Void, Never>]] = [:]
     private var pendingPreviews: [PhotoIdentity: [CheckedContinuation<Void, Never>]] = [:]
@@ -2476,6 +2479,7 @@ private final class CompareColdSwitchDetailImages: DetailImageSource, DetailRegi
                 image
             }
         delivered.append((photo, request.need))
+        latestDeliveredImages[photo] = finalImage.image
         return .image(finalImage)
     }
 

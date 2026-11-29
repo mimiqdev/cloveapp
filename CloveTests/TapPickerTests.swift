@@ -264,7 +264,7 @@ struct TapPickerTests {
                     .environment(\.hasFoldRegion, true)
                     .environment(\.scenePhase, .active)
                     .environment(\.tapPickerTriggerRequest, box.trigger)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                    .onTapPickerFramesChange { frames in
                         box.frames = frames
                     }
                 }
@@ -353,7 +353,7 @@ struct TapPickerTests {
                 .environment(\.hasFoldRegion, true)
                 .environment(\.scenePhase, .active)
                 .environment(\.tapPickerTriggerRequest, box.trigger)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     box.frames = frames
                 }
             }
@@ -455,7 +455,12 @@ struct TapPickerTests {
             box.frames["clove.detail.filmstrip.expandedGroup"] != nil
                 && box.frames["clove.detail.filmstrip.group.fold"] != nil
         }
-        try await Task.sleep(for: .milliseconds(250))
+        try await waitFor("expanded Group Focus capsule aligned (\(theme.rawValue))") {
+            guard let capsule = box.frames["clove.duo.capsule"],
+                let tray = box.frames["clove.detail.filmstrip.expandedGroup"]
+            else { return false }
+            return abs(capsule.midY - tray.midY) <= 1.0
+        }
         let groupCapsule = try #require(box.frames["clove.duo.capsule"])
         let groupTrayFrame = try #require(box.frames["clove.detail.filmstrip.expandedGroup"])
         let foldCapFrame = try #require(box.frames["clove.detail.filmstrip.group.fold"])
@@ -573,7 +578,7 @@ struct TapPickerTests {
                 .environment(\.hasFoldRegion, posture.isDuoExpanded)
                 .environment(\.scenePhase, .active)
                 .environment(\.tapPickerTriggerRequest, box.trigger)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     box.frames = frames
                 }
             }
@@ -700,7 +705,7 @@ struct TapPickerTests {
                 .reportTapPickerFrame("test.outer.pane")
                 .environment(\.scenePhase, .active)
                 .environment(\.tapPickerTriggerRequest, box.trigger)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     box.frames = frames
                 }
             }
@@ -789,7 +794,7 @@ struct TapPickerTests {
                         .environment(store)
                         .environment(\.scenePhase, .active)
                         .environment(\.tapPickerTriggerRequest, box.trigger)
-                        .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                        .onTapPickerFramesChange { frames in
                             box.frames = frames
                         }
                 }
@@ -861,7 +866,7 @@ struct TapPickerTests {
                     .environment(store)
                     .environment(\.scenePhase, .active)
                     .environment(\.tapPickerTriggerRequest, box.trigger)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                    .onTapPickerFramesChange { frames in
                         box.frames = frames
                     }
                 }
@@ -957,7 +962,7 @@ struct TapPickerTests {
                     .environment(\.appLanguage, language)
                     .environment(\.scenePhase, .active)
                     .environment(\.tapPickerTriggerRequest, box.trigger)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                    .onTapPickerFramesChange { frames in
                         box.frames = frames
                     }
                 }
@@ -1068,7 +1073,7 @@ struct TapPickerTests {
                     .tapPickerContainer()
                     .environment(store)
                     .environment(\.scenePhase, .active)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { box.frames = $0 }
+                    .onTapPickerFramesChange { box.frames = $0 }
                 }
             }
 
@@ -1121,7 +1126,7 @@ struct TapPickerTests {
                         .environment(\.cloveUserInterfaceIdiom, .phone)
                         .environment(\.isDuoCover, isDuoCover)
                         .environment(\.scenePhase, .active)
-                        .onPreferenceChange(TapPickerFramesPreferenceKey.self) { box.frames = $0 }
+                        .onTapPickerFramesChange { box.frames = $0 }
                 }
             }
 
@@ -1198,7 +1203,7 @@ struct TapPickerTests {
                     .environment(\.hasFoldRegion, true)
                     .environment(\.scenePhase, .active)
                     .environment(\.tapPickerTriggerRequest, box.trigger)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                    .onTapPickerFramesChange { frames in
                         box.frames = frames
                     }
                 }
@@ -1264,7 +1269,7 @@ struct TapPickerTests {
                         .environment(\.cloveUserInterfaceIdiom, .pad)
                         .environment(\.scenePhase, .active)
                         .environment(\.tapPickerTriggerRequest, box.trigger)
-                        .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                        .onTapPickerFramesChange { frames in
                             box.frames = frames
                         }
                 }
@@ -1331,7 +1336,7 @@ struct TapPickerTests {
                 .reportTapPickerFrame("test.safe.pane")
                 .environment(\.scenePhase, .active)
                 .environment(\.tapPickerTriggerRequest, box.trigger)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     box.frames = frames
                 }
             }
@@ -1505,7 +1510,7 @@ struct TapPickerTests {
                 .environment(\.cloveUserInterfaceIdiom, .pad)
                 .environment(\.scenePhase, .active)
                 .environment(\.tapPickerTriggerRequest, box.trigger)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     box.frames = frames
                 }
             }
@@ -1774,7 +1779,7 @@ private final class PresentationStateBox {
 @MainActor
 @Observable
 private final class TapPickerTestBox {
-    var frames: [String: CGRect] = [:]
+    @ObservationIgnored var frames: [String: CGRect] = [:]
     var trigger: TapPickerTriggerRequest?
     private var nonce = 0
 

@@ -12,6 +12,7 @@ struct GroupSelectUnfoldTests {
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let browsing = BrowsingModel(library: TestLibrary.sample())
         browsing.openFolder()
+        try await waitUntil { !browsing.isFolderOpening }
         let store = SettingsStore.sample
 
         let collapsedCount = GridDisplay(
@@ -78,6 +79,7 @@ struct GroupSelectUnfoldTests {
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let browsing = BrowsingModel(library: TestLibrary.sample())
         browsing.openFolder()
+        try await waitUntil { !browsing.isFolderOpening }
         let first = try #require(browsing.photos.first)
         browsing.toggleSelection(first.id)
         let store = SettingsStore.sample
@@ -110,6 +112,7 @@ struct GroupSelectUnfoldTests {
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let browsing = BrowsingModel(library: TestLibrary.sample())
         browsing.openFolder()
+        try await waitUntil { !browsing.isFolderOpening }
         let store = SettingsStore.sample
 
         let collapsedCount = GridDisplay(
@@ -354,6 +357,7 @@ struct GroupSelectUnfoldTests {
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let browsing = BrowsingModel(library: TestLibrary.sample())
         browsing.openFolder()
+        try await waitUntil { !browsing.isFolderOpening }
         // Reject two members of burst-2696 (2696, 2697, 2698) and filter to Unmarked.
         let p2696 = try #require(browsing.photos.first { $0.id.stem == "mmq02696" }?.id)
         let p2697 = try #require(browsing.photos.first { $0.id.stem == "mmq02697" }?.id)

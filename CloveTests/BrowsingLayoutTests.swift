@@ -113,7 +113,7 @@ struct BrowsingLayoutTests {
                     .environment(\.isDuoExpanded, true)
                     .environment(\.usesVerticalBrowsingToolbar, true)
                     .environment(\.hasFoldRegion, true)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                    .onTapPickerFramesChange { frames in
                         shellFrames.frames = frames
                     })
             shellHost.traitOverrides.horizontalSizeClass = .regular
@@ -172,7 +172,7 @@ struct BrowsingLayoutTests {
             .environment(\.isDuoExpanded, true)
             .environment(\.usesVerticalBrowsingToolbar, true)
             .environment(\.hasFoldRegion, true)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+            .onTapPickerFramesChange { frames in
                 resetFrames.frames = frames
             })
         resetHost.traitOverrides.horizontalSizeClass = .regular
@@ -1020,7 +1020,7 @@ struct BrowsingLayoutTests {
                 current: photos[0].id,
                 triggerBox: triggerBox
             )
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+            .onTapPickerFramesChange { frames in
                 framesBox.frames = frames
             })
         host.traitOverrides.horizontalSizeClass = .regular
@@ -2202,7 +2202,7 @@ struct BrowsingLayoutTests {
                 .onPreferenceChange(HeaderControlFramesPreferenceKey.self) { frames in
                     headerFrames.frames = frames
                 }
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     tapFrames.frames = frames
                 })
             host.traitOverrides.horizontalSizeClass = .compact
@@ -2515,7 +2515,7 @@ struct BrowsingLayoutTests {
                 .onPreferenceChange(HeaderControlFramesPreferenceKey.self) { frames in
                     headerFrames.frames = frames
                 }
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     tapFrames.frames = frames
                 })
             host.traitOverrides.horizontalSizeClass = .regular
@@ -2686,7 +2686,7 @@ struct BrowsingLayoutTests {
                 .environment(\.usesVerticalBrowsingToolbar, true)
                 .environment(\.hasFoldRegion, true)
                 .environment(\.duoVerticalDivisionRange, foldRange)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     tapFrames.frames = frames
                 })
             tightHost.traitOverrides.horizontalSizeClass = .regular
@@ -2806,7 +2806,7 @@ struct BrowsingLayoutTests {
                 .environment(\.usesVerticalBrowsingToolbar, true)
                 .environment(\.hasFoldRegion, true)
                 .environment(\.duoVerticalDivisionRange, foldRange)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                .onTapPickerFramesChange { frames in
                     tapFrames.frames = frames
                 })
             narrowHost.traitOverrides.horizontalSizeClass = .regular
@@ -2910,7 +2910,7 @@ struct BrowsingLayoutTests {
                     .onPreferenceChange(HeaderControlFramesPreferenceKey.self) { frames in
                         headerFrames.frames = frames
                     }
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                    .onTapPickerFramesChange { frames in
                         tapFrames.frames = frames
                     }
                 }
@@ -3779,7 +3779,7 @@ private final class TestHeaderFramesBox {
 @MainActor
 @Observable
 private final class TestTapPickerFramesBox {
-    var frames: [String: CGRect] = [:]
+    @ObservationIgnored var frames: [String: CGRect] = [:]
 }
 
 @MainActor

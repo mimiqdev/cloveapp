@@ -42,7 +42,7 @@ struct DetailAllReviewedToastTests {
                 triggerBox: triggerBox
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 framesBox.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = .compact
@@ -140,7 +140,7 @@ struct DetailAllReviewedToastTests {
                 triggerBox: triggerBox
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 framesBox.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = .compact
@@ -218,7 +218,7 @@ struct DetailAllReviewedToastTests {
                 triggerBox: triggerBox
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 framesBox.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = .compact
@@ -320,7 +320,7 @@ struct DetailAllReviewedToastTests {
                 idiom: .pad
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 framesBox.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = .regular
@@ -452,7 +452,7 @@ struct DetailAllReviewedToastTests {
                 triggerBox: triggerBox
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 framesBox.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = .compact
@@ -553,7 +553,7 @@ struct DetailAllReviewedToastTests {
                 triggerBox: triggerBox
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 framesBox.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = .compact
@@ -706,7 +706,7 @@ struct DetailAllReviewedToastTests {
                 idiom: .pad
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 explicitFrames.frames = $0
             })
         explicitHost.traitOverrides.horizontalSizeClass = .regular
@@ -766,7 +766,7 @@ struct DetailAllReviewedToastTests {
                 idiom: .pad
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 duoFrames.frames = $0
             })
         duoHost.traitOverrides.horizontalSizeClass = .regular

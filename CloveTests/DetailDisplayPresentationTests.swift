@@ -318,9 +318,10 @@ struct DetailDisplayPresentationTests {
                 $0.0 == next && ($0.1.need == .morePixels || $0.1.need == .fullResolution)
             })
         // A person's own pinch still asks for the pixels it needs once the photo is on screen;
-        // the pinch has to reach past the screen render's own size to ask for more.
+        // the pinch has to reach past the screen render's own size to ask for more without
+        // hitting the 100% progressive RAW threshold.
         try await waitFor { source.deliveries.contains { $0.0 == next } }
-        preview.onZoomChange?(4)
+        preview.onZoomChange?(2.2)
         try await waitFor { source.requests.contains { $0.0 == next && $0.1.need == .morePixels } }
         if mode == .cameraPreviewFirst { #expect(source.sample.rawRenderCount == 0) }
     }
@@ -2454,7 +2455,15 @@ struct DetailDisplayPresentationTests {
             window.rootViewController = nil
         }
 
-        try await waitFor { images.deliveredPreviews.contains(goodPhoto) }
+        try await waitFor("goodPhoto screen render settled") {
+            guard let preview = self.findPreview(in: window),
+                let scroll = preview.subviews.first as? UIScrollView,
+                let imageView = scroll.subviews.first as? UIImageView,
+                let expected = images.screenRenderImages[goodPhoto]
+            else { return false }
+            return images.deliveredScreenRenders.contains(goodPhoto)
+                && imageView.image?.cgImage === expected
+        }
         let preview = try #require(findPreview(in: window))
         let scroll = try #require(preview.subviews.first as? UIScrollView)
         let imageView = try #require(scroll.subviews.first as? UIImageView)
@@ -2479,7 +2488,9 @@ struct DetailDisplayPresentationTests {
 
         // 2. Switch back to goodPhoto, then to unavailableWithThumbPhoto (cachedThumbnail hits, then fails).
         browsing.openPhoto(goodPhoto)
-        try await waitFor { imageView.image?.cgImage != nil }
+        try await waitFor("goodPhoto screen render restored") {
+            imageView.image?.cgImage === goodPixels
+        }
         recorder.resetRecording()
 
         browsing.openPhoto(unavailableWithThumbPhoto)
@@ -2497,7 +2508,9 @@ struct DetailDisplayPresentationTests {
 
         // 3. Switch back to goodPhoto, then to deferredPhoto: retains goodPixels across retries, then clears.
         browsing.openPhoto(goodPhoto)
-        try await waitFor { imageView.image?.cgImage != nil }
+        try await waitFor("goodPhoto screen render restored") {
+            imageView.image?.cgImage === goodPixels
+        }
         recorder.resetRecording()
 
         browsing.openPhoto(deferredPhoto)
@@ -2911,7 +2924,7 @@ struct DetailDisplayPresentationTests {
             .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                 headerFrames.frames = $0
             }
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 tapFrames.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClass.regular
@@ -3017,7 +3030,7 @@ struct DetailDisplayPresentationTests {
         .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
             headerFrames.frames = $0
         }
-        .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+        .onTapPickerFramesChange {
             tapFrames.frames = $0
         }
         try await waitFor("Half-fold removed expanded viewport overlay") {
@@ -3041,7 +3054,7 @@ struct DetailDisplayPresentationTests {
         .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
             headerFrames.frames = $0
         }
-        .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+        .onTapPickerFramesChange {
             tapFrames.frames = $0
         }
         host.traitOverrides.horizontalSizeClass = .compact
@@ -3071,7 +3084,7 @@ struct DetailDisplayPresentationTests {
         .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
             headerFrames.frames = $0
         }
-        .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+        .onTapPickerFramesChange {
             tapFrames.frames = $0
         }
         try await waitFor("Expanded Duo Open pose restored viewport overlay and inspection pill") {
@@ -3907,7 +3920,7 @@ struct DetailDisplayPresentationTests {
                 .environment(store)
                 .environment(\.cloveUserInterfaceIdiom, .phone)
                 .environment(\.cloveReduceMotionOverride, reduceMotion)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     tapFrames.frames = $0
                 }
                 .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
@@ -4224,7 +4237,7 @@ struct DetailDisplayPresentationTests {
                 browsing: browsing, images: source, presentation: presentationBox,
                 idiom: .phone
             )
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+            .onTapPickerFramesChange { frames in
                 tapFrames.frames = frames
             })
         // Pro Max iPhone reports regular horizontal / compact vertical in landscape.
@@ -4303,7 +4316,7 @@ struct DetailDisplayPresentationTests {
                     .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                         headerFrames.frames = $0
                     }
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                    .onTapPickerFramesChange {
                         tapFrames.frames = $0
                     })
                 host.traitOverrides.horizontalSizeClass = size.width >= 900 ? .regular : .compact
@@ -4426,7 +4439,7 @@ struct DetailDisplayPresentationTests {
 
         let host = UIHostingController(
             rootView: HostView(browsing: browsing, source: source, triggerBox: triggerBox)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     tapFrames.frames = $0
                 }
                 .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
@@ -4556,7 +4569,7 @@ struct DetailDisplayPresentationTests {
                     .environment(store)
                     .environment(\.cloveUserInterfaceIdiom, .phone)
                     .environment(\.scenePhase, .active)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                    .onTapPickerFramesChange {
                         tapFrames.frames = $0
                     })
             host.traitOverrides.horizontalSizeClass = .compact
@@ -4660,7 +4673,7 @@ struct DetailDisplayPresentationTests {
                     .environment(store)
                     .environment(\.cloveUserInterfaceIdiom, .phone)
                     .environment(\.scenePhase, .active)
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                    .onTapPickerFramesChange {
                         tapFrames.frames = $0
                     })
             host.traitOverrides.horizontalSizeClass = .compact
@@ -4718,7 +4731,7 @@ struct DetailDisplayPresentationTests {
                 .environment(\.usesVerticalBrowsingToolbar, true)
                 .environment(\.hasFoldRegion, true)
                 .environment(\.scenePhase, .active)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     framesBox.frames = $0
                 }
             }
@@ -5036,7 +5049,7 @@ struct DetailDisplayPresentationTests {
                 .environment(\.usesVerticalBrowsingToolbar, true)
                 .environment(\.hasFoldRegion, true)
                 .environment(\.scenePhase, .active)
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     framesBox.frames = $0
                 }
             }
@@ -5678,7 +5691,7 @@ struct DetailDisplayPresentationTests {
             .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                 framesBox.frames = $0
             }
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 paneFramesBox.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClass.regular
@@ -6452,7 +6465,7 @@ struct DetailDisplayPresentationTests {
                         rootView: HostView(
                             state: state, metrics: metrics, theme: theme, backdrop: backdrop
                         )
-                        .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+                        .onTapPickerFramesChange { frames in
                             framesBox.frames = frames
                         })
                     let window = UIWindow(windowScene: scene)
@@ -7402,7 +7415,7 @@ struct DetailDisplayPresentationTests {
                 browsing: browsing, images: source, presentation: presentationBox,
                 idiom: .pad
             )
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) { frames in
+            .onTapPickerFramesChange { frames in
                 tapFrames.frames = frames
             })
         host.traitOverrides.horizontalSizeClass = .regular
@@ -7604,7 +7617,7 @@ struct DetailDisplayPresentationTests {
                     .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                         headerFrames.frames = $0
                     }
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                    .onTapPickerFramesChange {
                         tapFrames.frames = $0
                     })
             host.traitOverrides.horizontalSizeClass = horizontalSizeClass
@@ -7719,7 +7732,7 @@ struct DetailDisplayPresentationTests {
                 presentation: phonePresentation, idiom: .phone
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 phoneTapFrames.frames = $0
             })
         phoneHost.traitOverrides.horizontalSizeClass = .compact
@@ -7886,7 +7899,7 @@ struct DetailDisplayPresentationTests {
                 presentation: ipadPresentation, idiom: .pad
             )
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 ipadTapFrames.frames = $0
             })
         ipadHost.traitOverrides.horizontalSizeClass = .regular
@@ -7958,7 +7971,7 @@ struct DetailDisplayPresentationTests {
             .environment(SettingsStore.sample)
             .environment(\.cloveUserInterfaceIdiom, .phone)
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 tapFrames.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = .compact
@@ -8012,7 +8025,7 @@ struct DetailDisplayPresentationTests {
             .environment(SettingsStore.sample)
             .environment(\.cloveUserInterfaceIdiom, .pad)
             .environment(\.cloveTheme, .dark)
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 ipadFocusFrames.frames = $0
             })
         ipadFocusHost.traitOverrides.horizontalSizeClass = .regular
@@ -8090,7 +8103,7 @@ struct DetailDisplayPresentationTests {
                 .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                     soloHeaderFrames.frames = $0
                 }
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     soloTapFrames.frames = $0
                 }))
         soloHost.traitOverrides.horizontalSizeClass = .regular
@@ -8180,7 +8193,7 @@ struct DetailDisplayPresentationTests {
                 showsGrid: true,
                 theme: .light
             )
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 duoFrames.frames = $0
             })
         try await waitFor("Portrait Duo Focus View did not settle") {
@@ -8227,7 +8240,7 @@ struct DetailDisplayPresentationTests {
                 showsGrid: true,
                 theme: .light
             )
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 landscapeDuoFrames.frames = $0
             })
         try await waitFor("Landscape Duo Focus View did not settle") {
@@ -8263,7 +8276,7 @@ struct DetailDisplayPresentationTests {
                 showsGrid: true,
                 theme: .light
             )
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 soloDuoFrames.frames = $0
             })
         try await waitFor("Solo Landscape Duo Focus View did not settle") {
@@ -8346,7 +8359,7 @@ struct DetailDisplayPresentationTests {
                     .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                         headerFrames.frames = $0
                     }
-                    .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                    .onTapPickerFramesChange {
                         tapFrames.frames = $0
                     }))
             host.traitOverrides.horizontalSizeClass = .regular
@@ -8503,7 +8516,7 @@ struct DetailDisplayPresentationTests {
                     theme: theme,
                     settingsStore: store
                 )
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     duoTapFrames.frames = $0
                 })
             try await waitFor("Duo 30/70 Photo Preview settled") {
@@ -8574,7 +8587,7 @@ struct DetailDisplayPresentationTests {
                 .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                     coverHeaderFrames.frames = $0
                 }
-                .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+                .onTapPickerFramesChange {
                     coverTapFrames.frames = $0
                 })
             try await waitFor("Duo Cover Detail stage settled") {
@@ -8657,7 +8670,7 @@ struct DetailDisplayPresentationTests {
             .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
                 headerFrames.frames = $0
             }
-            .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+            .onTapPickerFramesChange {
                 tapFrames.frames = $0
             })
         host.traitOverrides.horizontalSizeClass = .compact
@@ -8756,7 +8769,7 @@ struct DetailDisplayPresentationTests {
         .onPreferenceChange(HeaderControlFramesPreferenceKey.self) {
             headerFrames.frames = $0
         }
-        .onPreferenceChange(TapPickerFramesPreferenceKey.self) {
+        .onTapPickerFramesChange {
             tapFrames.frames = $0
         }
         try await waitFor("Unfolded Expanded Duo did not restore state seamlessly") {
@@ -9964,6 +9977,7 @@ private final class ColdSwitchDetailImages: DetailImageSource, DetailRegionSharp
     private(set) var deliveredPreviews: Set<PhotoIdentity> = []
     private(set) var deliveredScreenRenders: Set<PhotoIdentity> = []
     private(set) var previewImages: [PhotoIdentity: CGImage] = [:]
+    private(set) var screenRenderImages: [PhotoIdentity: CGImage] = [:]
 
     private var pendingPlaceholders: [PhotoIdentity: [CheckedContinuation<Void, Never>]] = [:]
     private var pendingPreviews: [PhotoIdentity: [CheckedContinuation<Void, Never>]] = [:]
@@ -10044,6 +10058,7 @@ private final class ColdSwitchDetailImages: DetailImageSource, DetailRegionSharp
             previewImages[photo] = finalImage.image
         } else if request.need == .screenRender {
             deliveredScreenRenders.insert(photo)
+            screenRenderImages[photo] = finalImage.image
         }
         return .image(finalImage)
     }
