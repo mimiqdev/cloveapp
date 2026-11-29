@@ -1072,7 +1072,8 @@ struct CompareFlowTests {
         images.releasePreview(for: p3)
         try await waitUntil {
             images.delivered.contains { $0.0 == p3 && $0.1 == .screenRender }
-                && (images.latestDeliveredImages[p3].map { paneB.displayedImage === $0 } ?? false)
+                && (images.deliveredImages[p3]?[.screenRender].map { paneB.displayedImage === $0 }
+                    ?? false)
                 && !self.findFocusControls(in: paneB).isEmpty
                 && framesBox.frames["clove.compare.paneB.limitation"] != nil
                 && paneB.isZoomed
@@ -1101,7 +1102,8 @@ struct CompareFlowTests {
         images.releasePreview(for: p4)
         try await waitUntil {
             images.delivered.contains { $0.0 == p4 && $0.1 == .screenRender }
-                && (images.latestDeliveredImages[p4].map { paneB.displayedImage === $0 } ?? false)
+                && (images.deliveredImages[p4]?[.fullResolution].map { paneB.displayedImage === $0 }
+                    ?? false)
                 && paneB.isZoomed
         }
         let p4Pixels = try #require(paneB.displayedImage)
@@ -2405,7 +2407,7 @@ private final class CompareColdSwitchDetailImages: DetailImageSource, DetailRegi
     private(set) var placeholderRequests: [PhotoIdentity] = []
     private(set) var requests: [(PhotoIdentity, DetailPixelRequest.Need)] = []
     private(set) var delivered: [(PhotoIdentity, DetailPixelRequest.Need)] = []
-    private(set) var latestDeliveredImages: [PhotoIdentity: CGImage] = [:]
+    private(set) var deliveredImages: [PhotoIdentity: [DetailPixelRequest.Need: CGImage]] = [:]
 
     private var pendingPlaceholders: [PhotoIdentity: [CheckedContinuation<Void, Never>]] = [:]
     private var pendingPreviews: [PhotoIdentity: [CheckedContinuation<Void, Never>]] = [:]
@@ -2479,7 +2481,7 @@ private final class CompareColdSwitchDetailImages: DetailImageSource, DetailRegi
                 image
             }
         delivered.append((photo, request.need))
-        latestDeliveredImages[photo] = finalImage.image
+        deliveredImages[photo, default: [:]][request.need] = finalImage.image
         return .image(finalImage)
     }
 
