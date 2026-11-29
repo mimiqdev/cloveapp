@@ -18,7 +18,7 @@
 #   CLOVE_SIM_RUNTIME      simulator runtime (default: newest installed iOS)
 #   CLOVE_SMOKE_ATTEMPTS   attempts on UI-test-runner bootstrap failure (default: 4)
 # Additional arguments pass to xcodebuild; any -only-testing: argument replaces
-# the suite's own selection, e.g. -only-testing:CloveUITests/CloveFlowTests/testDesignGalleryShowsSharedControls.
+# the suite's own selection, e.g. -only-testing:CloveUITests/CloveFlowTests/testRotateFromDetailAndBatchMenu.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -61,10 +61,6 @@ if [ "$duo_only" -eq 1 ] && [ "$non_duo_only" -eq 0 ]; then
             # cover flow needs no Device Hub interaction and runs with no GUI session.
             -only-testing:CloveUITests/CloveFlowTests/testDuoCoverToolbarMarkAndPickers)
                 duo_test="testDuoCoverToolbarMarkAndPickers" ;;
-            -only-testing:CloveUITests/CloveFlowTests/testDuoCoverFilmstripScrollsToTheCurrentPhotoAndFillsItsViewport)
-                duo_test="testDuoCoverFilmstripScrollsToTheCurrentPhotoAndFillsItsViewport" ;;
-            -only-testing:CloveUITests/CloveFlowTests/testDuoCoverFocusRegionsCentreNativeZoom)
-                duo_test="testDuoCoverFocusRegionsCentreNativeZoom" ;;
             # The Open pose exists only as a Device Hub control; there is no headless
             # way to select it, so this runner refuses the expanded flow.
             -only-testing:CloveUITests/CloveFlowTests/testDuoGridPhotoPreviewDockMarkAndFocusView)

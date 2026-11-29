@@ -50,6 +50,30 @@ struct BatchRenameFlowTests {
         await fixture.library.closeFolder()
     }
 
+    @Test func ambiguousSidecarBlocksRenameEvenWhenAnotherRowAllowsReplacement() async throws {
+        let library = TestLibrary.forLaunch(environment: [
+            TestLibrary.launchVariable: "1", "CLOVE_TEST_LIBRARY_RENAME_PREVIEW": "1",
+        ])
+        let browsing = BrowsingModel(library: library, similarGroupsEnabled: false)
+        browsing.openFolder()
+        browsing.setOrder(.fileName)
+        for stem in ["mmq02678", "mmq02679", "mmq02680"] {
+            let photo = try #require(browsing.photos.first { $0.id.stem == stem })
+            browsing.toggleSelection(photo.id)
+        }
+        let flow = BatchRenameFlow(browsing: browsing)
+        flow.options.prefix = "Test_"
+        await flow.prepare(rejectsFolderName: .defaultFolderName)
+        let plan = try #require(flow.preview)
+        #expect(plan.replacementCount == 1)
+        #expect(plan.rows.first?.replacement != nil)
+        let blocked = try #require(plan.rows.first { $0.id.stem == "mmq02680" })
+        #expect(
+            blocked.problems.contains { if case .ambiguousSidecar = $0 { true } else { false } })
+        #expect(!flow.canRename)
+        await library.closeFolder()
+    }
+
     @Test func renameDrainsMarksPreservesReplacementsRemapsCurrentAndClearsUndo() async throws {
         let fixture = try await RenameFixture(existing: true)
         defer { fixture.removeFiles() }
