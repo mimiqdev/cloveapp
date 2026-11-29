@@ -160,7 +160,7 @@ private final class OrientedImageCache {
             else {
                 return source
             }
-            let cost = Self.pixelByteCost(of: transformed)
+            let cost = Self.pixelByteCost(of: source) + Self.pixelByteCost(of: transformed)
             thumbnailCache.setObject(
                 Entry(source: source, delta: delta, oriented: transformed, cost: cost),
                 forKey: key,
@@ -185,7 +185,7 @@ private final class OrientedImageCache {
             return source
         }
 
-        let cost = Self.pixelByteCost(of: transformed)
+        let cost = Self.pixelByteCost(of: source) + Self.pixelByteCost(of: transformed)
         // Drop any stale angle for the same source before enforcing the LRU byte budget.
         for index in detailEntries.indices.reversed() where detailEntries[index].source === source {
             let removed = detailEntries.remove(at: index)

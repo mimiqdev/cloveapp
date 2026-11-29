@@ -308,7 +308,6 @@ final class FolderLibrarySession: FolderLibrary {
     /// Ends the open folder and forgets its contents, once every earlier open finished.
     private func uninstallFolder() async {
         await endOpenFolder()
-        await MainActor.run { PhotoDisplayOrientation.clearCache() }
         folder = Self.noFolder
         store = FolderPhotos()
         publishedGroups = []
@@ -919,6 +918,7 @@ final class FolderLibrarySession: FolderLibrary {
             // never released under one (G1 preview and folder-access rows).
             await pipeline.close()
         }
+        await MainActor.run { PhotoDisplayOrientation.clearCache() }
         if case .success(let stores) = await resolvedStores() {
             await stores.writes.drain()
             await recordEntryProgress(lastViewed: lastViewedPhoto)

@@ -399,11 +399,11 @@ import UniformTypeIdentifiers
 
         let orientation = PhotoDisplayOrientation(base: .up, effective: .right)
 
-        // Two 1900x1900 detail renders (~14.4 MB each) fit within the 32 MiB budget together;
-        // touching the first before inserting a third makes the second the LRU eviction target.
-        let imageA = try makeQuadrantImage(width: 1900, height: 1900)
-        let imageB = try makeQuadrantImage(width: 1900, height: 1900)
-        let imageC = try makeQuadrantImage(width: 1900, height: 1900)
+        // Two 1200x1200 detail pairs (~11.5 MB each for source + transformed) fit within the 32 MiB
+        // budget together; touching the first before inserting a third makes the second the LRU target.
+        let imageA = try makeQuadrantImage(width: 1200, height: 1200)
+        let imageB = try makeQuadrantImage(width: 1200, height: 1200)
+        let imageC = try makeQuadrantImage(width: 1200, height: 1200)
 
         let rotatedA = orientation.orientedImage(imageA)
         let rotatedB = orientation.orientedImage(imageB)
@@ -415,7 +415,7 @@ import UniformTypeIdentifiers
         // Touch A so B becomes least recently used.
         #expect(orientation.orientedImage(imageA) === rotatedA)
 
-        // Inserting C exceeds 32 MiB and must evict LRU (B) while keeping A and C.
+        // Inserting C (~11.5 MB pair) exceeds 32 MiB and must evict LRU (B) while keeping A and C.
         let rotatedC = orientation.orientedImage(imageC)
         #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 2)
         #expect(
@@ -425,10 +425,14 @@ import UniformTypeIdentifiers
         #expect(orientation.orientedImage(imageC) === rotatedC)
         #expect(orientation.orientedImage(imageB) !== rotatedB)
 
-        // A single full-resolution image exceeding 32 MiB retains at most 1 entry, then evicts on next insert.
-        let oversized = try makeQuadrantImage(width: 3200, height: 3000)
+        // A single entry whose (source + transformed) pair exceeds 32 MiB (~38.7 MB) retains at
+        // most 1 entry, then evicts on the next insert.
+        let oversized = try makeQuadrantImage(width: 2200, height: 2200)
         let rotatedOversized = orientation.orientedImage(oversized)
         #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 1)
+        #expect(
+            PhotoDisplayOrientation.detailCacheTotalBytesForTesting
+                > PhotoDisplayOrientation.detailCacheByteBudget)
         #expect(orientation.orientedImage(oversized) === rotatedOversized)
 
         let normalDetail = try makeQuadrantImage(width: 1000, height: 1000)
@@ -438,10 +442,12 @@ import UniformTypeIdentifiers
             PhotoDisplayOrientation.detailCacheTotalBytesForTesting
                 <= PhotoDisplayOrientation.detailCacheByteBudget)
 
-        // Closing a real FolderLibrarySession clears cached oriented buffers.
+        // Opening or switching to a folder clears stale cached buffers via endOpenFolder, and closing clears again.
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let photos = root.appendingPathComponent("photos")
+        let otherPhotos = root.appendingPathComponent("otherPhotos")
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: otherPhotos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let stores = FolderLibrarySession.Stores(
             access: FolderAccess(
@@ -453,6 +459,15 @@ import UniformTypeIdentifiers
         let model = BrowsingModel(library: session)
         await model.openPickedFolder(photos)
         try await waitUntil { !model.isFolderOpening }
+        #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 0)
+
+        _ = orientation.orientedImage(normalDetail)
+        #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 1)
+        await model.openPickedFolder(otherPhotos)
+        try await waitUntil { !model.isFolderOpening }
+        #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 0)
+
+        _ = orientation.orientedImage(normalDetail)
         #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 1)
         await session.closeFolder()
         #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 0)
