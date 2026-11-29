@@ -71,6 +71,10 @@ import CloveCore
             { $0.similarGroupsEnabled = defaults.similarGroupsEnabled }
         ),
         (
+            "groups.sharpnessHintsEnabled", invalid,
+            { $0.groupSharpnessHintsEnabled = defaults.groupSharpnessHintsEnabled }
+        ),
+        (
             "groups.sensitivity", invalid,
             { $0.groupingSensitivity = defaults.groupingSensitivity }
         ),
@@ -165,6 +169,28 @@ import CloveCore
 
     #expect(persistence.saveVerified(AppSettings()))
     #expect(!persistence.load().confirmBatchActions)
+}
+
+@Test func groupSharpnessHintsDefaultsFalseWhenMissingAndRoundTripsAndResets() {
+    let storage = InMemorySettingsStorage()
+    var older = AppSettings()
+    older.gesturesEnabled = false
+    older.groupSharpnessHintsEnabled = true
+    SettingsPersistence(storage: storage).save(older)
+    storage.setString(nil, forKey: "groups.sharpnessHintsEnabled")
+
+    let loadedMissing = SettingsPersistence(storage: storage).load()
+    #expect(!loadedMissing.groupSharpnessHintsEnabled)
+    #expect(!loadedMissing.gesturesEnabled)
+
+    let persistence = SettingsPersistence(storage: storage)
+    var enabled = loadedMissing
+    enabled.groupSharpnessHintsEnabled = true
+    #expect(persistence.saveVerified(enabled))
+    #expect(persistence.load().groupSharpnessHintsEnabled)
+
+    #expect(persistence.saveVerified(AppSettings()))
+    #expect(!persistence.load().groupSharpnessHintsEnabled)
 }
 
 /// Legacy `appearance.matchSystem == "true"` (or absent/corrupt) resolves to System + Default, even

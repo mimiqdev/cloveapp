@@ -783,6 +783,7 @@ struct GroupSharpnessBadgeAndSchedulingTests {
             thumbnailCache: nil,
             thumbnailPipeline: nil,
             regionScheduler: scheduler,
+            groupSharpnessHintsEnabled: true,
             publish: { _ in }
         )
 
@@ -885,6 +886,224 @@ struct GroupSharpnessBadgeAndSchedulingTests {
         #expect(model.groups.first?.members.count == 2)
         let detailPipeline = try #require(library.activeDetailPipeline)
         #expect(await detailPipeline.nativeRAWRenderCount == 0)
+
+        await library.closeFolder()
+        await model.drainActions()
+    }
+
+    @Test func coordinatorSyncWithDisabledHintsSkipsPrepareGroupSharpnessAndClearsAdvisories()
+        async throws
+    {
+        let folder = FolderIdentity(rawValue: "hints-disabled-coordinator-test")
+        let pA = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "a")
+        let pB = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "b")
+        let groupID = GroupID(rawValue: "burst-opt-in")
+        let group = ActiveBrowsingGroup(
+            group: BrowsingGroup(id: groupID, members: [pA, pB]),
+            visibleMembers: [pA, pB].map {
+                GridPhoto(id: $0, fileName: "\($0.stem).jpg", time: .unavailable)
+            },
+            representative: GridPhoto(id: pA, fileName: "a.jpg", time: .unavailable)
+        )
+
+        let stubSource = MutableGroupSharpnessSource(
+            scores: [pA: 120, pB: 30],
+            folder: folder
+        )
+        let coordinator = GroupSharpnessCoordinator()
+
+        await coordinator.sync(
+            source: stubSource,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: [pA, pB],
+            current: pA,
+            enabled: false
+        )
+        #expect(stubSource.prepareCallCount == 0)
+        #expect(coordinator.advisories.isEmpty)
+        #expect(coordinator.advisories(for: group).isEmpty)
+
+        await coordinator.sync(
+            source: stubSource,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: [pA, pB],
+            current: pA,
+            enabled: true
+        )
+        #expect(stubSource.prepareCallCount == 1)
+        #expect(coordinator.advisories(for: group) == [pA: .best, pB: .soft])
+
+        await coordinator.sync(
+            source: stubSource,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: [pA, pB],
+            current: pA,
+            enabled: false
+        )
+        #expect(stubSource.prepareCallCount == 1)
+        #expect(coordinator.advisories.isEmpty)
+        #expect(coordinator.advisories(for: group).isEmpty)
+    }
+
+    @Test func folderCoordinatorGatesGroupScoringByOptInSettingAndTogglesCleanly() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folderURL = root.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let url1 = folderURL.appendingPathComponent("IMG_0001.jpg")
+        let url2 = folderURL.appendingPathComponent("IMG_0002.jpg")
+        try Self.writePatternJPEG(to: url1, kind: .highContrastStripes)
+        try Self.writePatternJPEG(to: url2, kind: .uniformGray)
+
+        let pipeline = DetailPipeline(cache: DetailCache(configuration: .deviceAware()))
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(
+                reader: DetailRegionSharpnessReading(details: pipeline)))
+        await scheduler.pause()
+
+        let access = FolderAccess(
+            store: RecentFolderStore(fileURL: root.appendingPathComponent("recents.json")))
+        guard case .opened(let opened) = await access.pick(folderURL) else {
+            Issue.record("Expected FolderAccess.pick to succeed")
+            return
+        }
+        let session = opened.session
+        let folderID = session.folder.id
+
+        let coordinator = FolderPreparationCoordinator(
+            folder: folderID,
+            folderName: "OptInToggle",
+            generation: 1,
+            session: session,
+            thumbnailCache: nil,
+            thumbnailPipeline: nil,
+            regionScheduler: scheduler,
+            publish: { _ in }
+        )
+
+        func makeScanned(_ url: URL) throws -> ScannedPhotoSet {
+            let set = try PhotoSet(folderID: folderID, relativeFolderPath: "", jpegURL: url)
+            let values = try url.resourceValues(forKeys: [
+                .fileSizeKey, .contentModificationDateKey,
+            ])
+            return ScannedPhotoSet(
+                photoSet: set,
+                sidecar: .absent,
+                imageFiles: [
+                    ScannedImageFile(
+                        file: set.primary,
+                        size: values.fileSize,
+                        modificationDate: values.contentModificationDate)
+                ])
+        }
+
+        let s1 = try makeScanned(url1)
+        let s2 = try makeScanned(url2)
+        let req1 = try #require(
+            FolderPreparationAccountant.makeRegionRequest(for: s1, folder: folderID))
+        let req2 = try #require(
+            FolderPreparationAccountant.makeRegionRequest(for: s2, folder: folderID))
+
+        coordinator.start()
+        coordinator.registerDiscovered([s1, s2], generation: 1)
+
+        // Default OFF: submitting similar groups must not enqueue background .scored work.
+        coordinator.submitSimilarGroups([[s1, s2]])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await scheduler.pausedAdmissionCount == 0)
+        #expect(await scheduler.snapshot().queuedByPriority[.folder, default: 0] == 0)
+
+        // Toggling ON queues the known groups at .folder priority.
+        await coordinator.setGroupSharpnessHintsEnabled(true)
+        try await eventually {
+            await scheduler.pausedAdmissionCount == 2
+        }
+
+        // Toggling OFF cancels queued .scored work cleanly without running it.
+        await coordinator.setGroupSharpnessHintsEnabled(false)
+        #expect(await scheduler.pausedAdmissionCount == 0)
+        #expect(await scheduler.snapshot().queuedByPriority[.folder, default: 0] == 0)
+
+        // Toggling back ON and resuming completes .scored analyses for the group.
+        await coordinator.setGroupSharpnessHintsEnabled(true)
+        try await eventually {
+            await scheduler.pausedAdmissionCount == 2
+        }
+        await scheduler.resume()
+        try await eventually {
+            await scheduler.cachedAnalyses(for: [req1, req2], mode: .scored).count == 2
+        }
+
+        await coordinator.close()
+        await scheduler.close()
+        await pipeline.close()
+        await session.end()
+    }
+
+    @Test func folderSessionRespectsGroupSharpnessHintsOptInToggle() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folderURL = root.appendingPathComponent("folder-opt-in")
+        let cacheRoot = root.appendingPathComponent("caches")
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let url1 = folderURL.appendingPathComponent("IMG_0001.jpg")
+        let url2 = folderURL.appendingPathComponent("IMG_0002.jpg")
+        try Self.writePatternJPEG(
+            to: url1, kind: .highContrastStripes, timestamp: "2026:11:01 12:00:00")
+        try Self.writePatternJPEG(
+            to: url2, kind: .highContrastStripes, timestamp: "2026:11:01 12:00:00")
+
+        final class FlagBox: @unchecked Sendable {
+            var enabled = false
+        }
+        let flag = FlagBox()
+
+        let stores = FolderLibrarySession.Stores(
+            access: FolderAccess(
+                store: RecentFolderStore(fileURL: root.appendingPathComponent("recents.json"))),
+            writes: MarkWriteQueue(storeDirectory: root.appendingPathComponent("marks")),
+            groups: SimilarGroupsCache(directory: root.appendingPathComponent("groups")))
+        let library = FolderLibrarySession(
+            stores: Task { stores },
+            caches: Task.detached(priority: .userInitiated) {
+                await FolderLibrarySession.makeCaches(in: cacheRoot)
+            },
+            similarGroupsEnabled: { true },
+            groupSharpnessHintsEnabled: { flag.enabled })
+
+        let model = BrowsingModel(library: library)
+        await model.openPickedFolder(folderURL)
+
+        try await eventually(timeout: .seconds(25)) {
+            !model.isFolderOpening
+                && model.preparationStatus.phase == .complete
+                && model.preparationStatus.readyForBothCount == 2
+                && model.groups.count == 1
+        }
+
+        let scheduler = try #require(library.activeSharpnessScheduler)
+        let s1 = try #require(library.scannedSet(for: model.photos[0].id))
+        let s2 = try #require(library.scannedSet(for: model.photos[1].id))
+        let folderID = library.folder
+        let req1 = try #require(
+            FolderPreparationAccountant.makeRegionRequest(for: s1, folder: folderID))
+        let req2 = try #require(
+            FolderPreparationAccountant.makeRegionRequest(for: s2, folder: folderID))
+
+        // With default OFF, preparation finishes (.regionsOnly + previews) without .scored work.
+        #expect(await scheduler.cachedAnalyses(for: [req1, req2], mode: .scored).isEmpty)
+
+        // Enabling Group sharpness hints while the folder is open queues & completes .scored work.
+        flag.enabled = true
+        await model.setGroupSharpnessHintsEnabled(true)
+        try await eventually(timeout: .seconds(25)) {
+            await scheduler.cachedAnalyses(for: [req1, req2], mode: .scored).count == 2
+        }
 
         await library.closeFolder()
         await model.drainActions()
@@ -1355,6 +1574,7 @@ private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
     private let scores: [PhotoIdentity: Double]
     private let folder: FolderIdentity
     var holdNextPreparation = false
+    private(set) var prepareCallCount = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
     var isWaitingInPreparation: Bool { !waiters.isEmpty }
@@ -1375,6 +1595,7 @@ private final class MutableGroupSharpnessSource: DetailRegionSharpnessSource {
         members: [PhotoIdentity],
         current: PhotoIdentity?
     ) async -> DetailGroupSharpnessPreparation {
+        prepareCallCount += 1
         if holdNextPreparation {
             holdNextPreparation = false
             await withCheckedContinuation { waiters.append($0) }

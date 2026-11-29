@@ -644,6 +644,18 @@ public actor RegionSharpnessScheduler {
         pump()
     }
 
+    /// Cancels queued and running jobs for `mode` without discarding already cached results.
+    public func cancelWork(mode: SharpnessAnalysisMode) {
+        guard !closed else { return }
+        if mode == .scored {
+            groupFocusEpoch &+= 1
+        }
+        for key in Array(jobs.keys) where key.mode == mode {
+            drop(key: key)
+        }
+        pump()
+    }
+
     /// Discards cached memory and disk results (and cancels any matching queued/running jobs)
     /// for the supplied requests without emitting a source-change invalidation event.
     /// When `mode` is `nil`, both `.regionsOnly` and `.scored` entries for `requests` are cleared.

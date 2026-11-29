@@ -29,6 +29,8 @@ final class FolderPreparationCoordinator {
     private var schedulerEventsTask: Task<Void, Never>?
     private var preparationTask: Task<Void, Never>?
     private var groupSharpnessTask: Task<Void, Never>?
+    private var isGroupSharpnessHintsEnabled: Bool
+    private var knownGroupSets: [[ScannedPhotoSet]] = []
     private var pendingGroupSets: [[ScannedPhotoSet]] = []
     private var groupSubmissionEpoch: UInt64 = 0
 
@@ -45,6 +47,7 @@ final class FolderPreparationCoordinator {
         thumbnailCache: ThumbnailCache?,
         thumbnailPipeline: ThumbnailPipeline?,
         regionScheduler: RegionSharpnessScheduler?,
+        groupSharpnessHintsEnabled: Bool = false,
         publish: @escaping @MainActor (FolderPreparationStatus) -> Void
     ) {
         self.folder = folder
@@ -53,6 +56,7 @@ final class FolderPreparationCoordinator {
         self.thumbnailCache = thumbnailCache
         self.thumbnailPipeline = thumbnailPipeline
         self.regionScheduler = regionScheduler
+        self.isGroupSharpnessHintsEnabled = groupSharpnessHintsEnabled
         self.publish = publish
         let parametersVersion = regionScheduler?.parametersVersion ?? 2
         self.accountant = FolderPreparationAccountant(
@@ -89,6 +93,10 @@ final class FolderPreparationCoordinator {
 
     func removePhotos(_ identities: Set<PhotoIdentity>) {
         guard !isClosed, !identities.isEmpty else { return }
+        knownGroupSets = knownGroupSets.compactMap { group in
+            let remaining = group.filter { !identities.contains($0.photoSet.id) }
+            return remaining.count >= 2 ? remaining : nil
+        }
         accountant.removePhotos(identities)
         emitStatus(immediate: true)
     }
@@ -114,25 +122,62 @@ final class FolderPreparationCoordinator {
             if hasFinishedScan {
                 restartPreparationIfNeeded()
             }
-            if !pendingGroupSets.isEmpty, groupSharpnessTask == nil {
+            if isGroupSharpnessHintsEnabled, !pendingGroupSets.isEmpty, groupSharpnessTask == nil {
                 restartGroupSharpnessSubmission()
             }
         }
     }
 
     /// Submits multi-photo similar groups for low-priority background `.scored` sharpness
-    /// analysis (#383 Stage 2), skipping singletons and honoring pause/close/location-loss
+    /// analysis (#383 Stage 2), skipping singletons and honoring opt-in, pause/close/location-loss
     /// lifecycle.
     func submitSimilarGroups(_ groups: [[ScannedPhotoSet]]) {
         guard !isClosed, locationLossReason == nil, regionScheduler != nil else { return }
-        pendingGroupSets = groups.filter { $0.count >= 2 }
+        let multiPhotoGroups = groups.filter { $0.count >= 2 }
+        knownGroupSets = multiPhotoGroups
         groupSubmissionEpoch &+= 1
-        if pendingGroupSets.isEmpty {
+        guard isGroupSharpnessHintsEnabled else {
+            pendingGroupSets.removeAll()
             groupSharpnessTask?.cancel()
             groupSharpnessTask = nil
             return
         }
+        pendingGroupSets = multiPhotoGroups
+        if pendingGroupSets.isEmpty {
+            groupSharpnessTask?.cancel()
+            groupSharpnessTask = nil
+            let epoch = groupSubmissionEpoch
+            Task { @MainActor [weak self] in
+                guard let self, !self.isClosed, self.groupSubmissionEpoch == epoch,
+                    self.pendingGroupSets.isEmpty
+                else { return }
+                await self.regionScheduler?.cancelWork(mode: .scored)
+            }
+            return
+        }
         restartGroupSharpnessSubmission()
+    }
+
+    /// Updates opt-in Group sharpness hints at runtime while a folder is open: enabling starts
+    /// background `.scored` queueing for known multi-photo groups; disabling cancels queued and
+    /// running `.scored` scheduler work cleanly.
+    func setGroupSharpnessHintsEnabled(_ enabled: Bool) async {
+        guard !isClosed else { return }
+        guard isGroupSharpnessHintsEnabled != enabled else { return }
+        isGroupSharpnessHintsEnabled = enabled
+        groupSubmissionEpoch &+= 1
+        if enabled {
+            guard locationLossReason == nil, regionScheduler != nil, !knownGroupSets.isEmpty else {
+                return
+            }
+            pendingGroupSets = knownGroupSets
+            restartGroupSharpnessSubmission()
+        } else {
+            pendingGroupSets.removeAll()
+            groupSharpnessTask?.cancel()
+            groupSharpnessTask = nil
+            await regionScheduler?.cancelWork(mode: .scored)
+        }
     }
 
     func markLocationLost(_ reason: FolderLocationLoss.Reason) {
@@ -186,6 +231,7 @@ final class FolderPreparationCoordinator {
         schedulerEventsTask?.cancel()
         preparationTask?.cancel()
         groupSharpnessTask?.cancel()
+        knownGroupSets.removeAll()
         pendingGroupSets.removeAll()
         inFlightAnalysisKeys.removeAll()
         resumeAllWaiters()

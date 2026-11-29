@@ -365,6 +365,13 @@ struct BrowsingAndGroupsSettingsSections: View {
                     store.settings.groupingSensitivity, language: language)
             )
             .accessibilityIdentifier("clove.settings.groupingSensitivity")
+
+            Toggle(
+                AppLocalization.string("Group sharpness hints", language: language),
+                isOn: settingsBinding(store, \.groupSharpnessHintsEnabled)
+            )
+            .disabled(!store.settings.similarGroupsEnabled)
+            .accessibilityIdentifier("clove.settings.groupSharpnessHintsEnabled")
         } header: {
             SettingsCategorySectionHeader(
                 categoryTitle: showsCategoryTitle

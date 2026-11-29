@@ -18,6 +18,7 @@ import CloveCore
     #expect(settings.rejectsFolderName.rawValue == "_Rejected")
     #expect(settings.moveRejectsEnabled)
     #expect(settings.similarGroupsEnabled)
+    #expect(!settings.groupSharpnessHintsEnabled)
     #expect(settings.groupingSensitivity == .standard)
     #expect(settings.groupingTimeWindow == .twoSeconds)
     #expect(settings.groupingThresholds == .standard)
