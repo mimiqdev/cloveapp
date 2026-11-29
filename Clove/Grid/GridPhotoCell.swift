@@ -18,6 +18,7 @@ final class GridPhotoCell: UICollectionViewCell {
     private var currentItem: GridCellItem?
     private var thumbnail: CGImage?
     private var peekingThumbnails: [PhotoIdentity: CGImage] = [:]
+    private var peekingOrientations: [PhotoIdentity: PhotoDisplayOrientation] = [:]
     private var currentCompanions = GridCompanions()
     private var isUnavailable = false
     private var retriesUnavailable = false
@@ -63,6 +64,7 @@ final class GridPhotoCell: UICollectionViewCell {
         with item: GridCellItem, isSelected: Bool, isCurrent: Bool = false, isSelecting: Bool,
         trayPosition: GridGroupTrayPosition? = nil,
         stackCardToken: ThemeToken = .canvas,
+        peekingOrientations: [PhotoIdentity: PhotoDisplayOrientation] = [:],
         thumbnails: any GridThumbnailSource, theme: CloveTheme,
         language: ResolvedAppLanguage = .english,
         onOpenGroup: @escaping (GroupID) -> Void
@@ -73,6 +75,7 @@ final class GridPhotoCell: UICollectionViewCell {
 
         let changesPhoto = currentItem?.photo.id != item.photo.id
         currentItem = item
+        self.peekingOrientations = peekingOrientations
         currentCompanions = thumbnails.companions(for: item.photo.id)
         showsSelection = isSelected
         showsCurrent = isCurrent
@@ -138,6 +141,7 @@ final class GridPhotoCell: UICollectionViewCell {
         currentItem = nil
         thumbnail = nil
         peekingThumbnails.removeAll()
+        peekingOrientations.removeAll()
         isUnavailable = false
         retriesUnavailable = false
         peekingUnavailable.removeAll()
@@ -166,7 +170,11 @@ final class GridPhotoCell: UICollectionViewCell {
     private func draw() {
         guard let item = currentItem else { return }
         hostingConfigurationCount += 1
-        let peeking = currentPeekingIDs.map { peekingThumbnails[$0] }
+        let peeking = currentPeekingIDs.map { id in
+            peekingThumbnails[id].map {
+                (peekingOrientations[id] ?? .identity).orientedImage($0)
+            }
+        }
         let tile = GridTile(
             item: item, thumbnail: thumbnail, peekingThumbnails: peeking,
             companions: currentCompanions,
@@ -479,7 +487,11 @@ private struct GridTile: View {
 
     @ViewBuilder private var image: some View {
         if let thumbnail {
-            Image(decorative: thumbnail, scale: 1).resizable().scaledToFill()
+            Image(
+                decorative: PhotoDisplayOrientation(photo: item.photo).orientedImage(thumbnail),
+                scale: 1
+            )
+            .resizable().scaledToFill()
         } else if isUnavailable {
             VStack(spacing: 3) {
                 Text((item.photo.fileName as NSString).pathExtension.uppercased())

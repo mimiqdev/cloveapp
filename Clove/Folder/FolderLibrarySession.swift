@@ -1147,6 +1147,7 @@ final class FolderLibrarySession: FolderLibrary {
                 store.setTime(time, for: set.id)
                 store.setCameraBody(cached.cameraBody, for: set.id)
                 store.setFilterMetadata(cached.filterMetadata, for: set.id)
+                store.setEXIFOrientation(cached.exifOrientation, for: set.id)
             } else if let read = metadataReads[set.photoSet.primary.url] {
                 let time = Self.timeState(for: read.outcome, in: timeZone)
                 times[set.id] = time
@@ -1164,6 +1165,9 @@ final class FolderLibrarySession: FolderLibrary {
                             lens: metadata.lens.value,
                             focalLengthMillimetres: metadata.effectiveFocalLengthMillimetres),
                         for: set.id)
+                    let exifOrientation =
+                        PhotoOrientation(rawValue: Int(metadata.exifOrientation.rawValue)) ?? .up
+                    store.setEXIFOrientation(exifOrientation, for: set.id)
                 }
             }
         }

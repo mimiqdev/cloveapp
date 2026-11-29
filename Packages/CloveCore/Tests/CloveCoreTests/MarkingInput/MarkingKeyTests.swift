@@ -200,6 +200,22 @@ import CloveCore
         #expect(
             rules.result(for: .collapseGroup, marks: PhotoMarks(), allowsMarking: false)
                 == .collapseGroup)
+        #expect(
+            rules.result(for: .rotate(.clockwise), marks: PhotoMarks(), allowsMarking: false)
+                == .noChange)
+        #expect(
+            rules.result(
+                for: .rotate(.counterClockwise), marks: PhotoMarks(), allowsMarking: false)
+                == .noChange)
+    }
+
+    @Test func rotateKeysResolveOnlyWhenMarkingIsAllowed() {
+        let rules = MarkingInputRules()
+        #expect(
+            rules.result(for: .rotate(.clockwise), marks: PhotoMarks()) == .rotate(.clockwise))
+        #expect(
+            rules.result(for: .rotate(.counterClockwise), marks: PhotoMarks())
+                == .rotate(.counterClockwise))
     }
 
 }

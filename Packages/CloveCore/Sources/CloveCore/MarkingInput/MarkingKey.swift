@@ -30,6 +30,9 @@ public enum MarkingKey: Hashable, Sendable {
     /// `⌘Z`: undo, reported as an action for C5's undo stack to handle (PRD Undo row).
     case undo
 
+    /// `⌘]` or `⌘[`: rotate CW or CCW without changing marking state or triggering auto-advance.
+    case rotate(RotationDirection)
+
     /// `Return`: expand the selected collapsed stack in Timeline, or collapse Group Focus.
     case toggleGroupFocus
 

@@ -15,6 +15,9 @@ public struct GridPhoto: Identifiable, Hashable, Sendable {
     /// Lightweight camera, lens, and focal-length metadata captured during the scan pass.
     public var metadata: PhotoFilterMetadata
 
+    /// Camera EXIF orientation read at scan time, used as the baseline for lossless rotation.
+    public var exifOrientation: PhotoOrientation
+
     /// Collects one photo with its current ordering time and marks.
     /// Ties fall through to `id`, so a stale `fileName` can never make the order ambiguous.
     public init(
@@ -22,13 +25,15 @@ public struct GridPhoto: Identifiable, Hashable, Sendable {
         fileName: String,
         time: PhotoTimeState,
         marks: PhotoMarks = PhotoMarks(),
-        metadata: PhotoFilterMetadata = .empty
+        metadata: PhotoFilterMetadata = .empty,
+        exifOrientation: PhotoOrientation = .up
     ) {
         self.id = id
         self.fileName = fileName
         self.time = time
         self.marks = marks
         self.metadata = metadata
+        self.exifOrientation = exifOrientation
     }
 
     /// Collects a scanned set, using its primary file's name (G1 decision 1).
@@ -36,10 +41,11 @@ public struct GridPhoto: Identifiable, Hashable, Sendable {
         set: PhotoSet,
         time: PhotoTimeState,
         marks: PhotoMarks = PhotoMarks(),
-        metadata: PhotoFilterMetadata = .empty
+        metadata: PhotoFilterMetadata = .empty,
+        exifOrientation: PhotoOrientation = .up
     ) {
         self.init(
             id: set.id, fileName: set.primary.url.lastPathComponent, time: time, marks: marks,
-            metadata: metadata)
+            metadata: metadata, exifOrientation: exifOrientation)
     }
 }

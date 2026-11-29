@@ -23,6 +23,7 @@ private final class ObservedDetailImages: DetailImageSource {
     var heldPlaceholder: PhotoIdentity?
     var releasesPlaceholder = false
     private(set) var placeholderRequests: [PhotoIdentity] = []
+    private(set) var screenRenderImages: [PhotoIdentity: CGImage] = [:]
 
     func placeholder(for photo: PhotoIdentity, gridThumbnails: any GridThumbnailSource) async
         -> CGImage?
@@ -63,6 +64,9 @@ private final class ObservedDetailImages: DetailImageSource {
         if case .image(let image) = outcome {
             delivered.append(image.quality)
             deliveries.append((photo, request.need, image.quality))
+            if request.need == .screenRender {
+                screenRenderImages[photo] = image.image
+            }
         }
         return outcome
     }
@@ -135,7 +139,15 @@ struct DetailDisplayPresentationTests {
             window.isHidden = true
             window.rootViewController = nil
         }
-        try await waitFor { source.prefetched.last?.current.photo == first.id }
+        try await waitFor {
+            guard source.prefetched.last?.current.photo == first.id,
+                let expectedScreen = source.screenRenderImages[first.id],
+                let preview = self.findPreview(in: window),
+                let scroll = preview.subviews.first as? UIScrollView,
+                let image = scroll.subviews.first as? UIImageView
+            else { return false }
+            return image.image?.cgImage === expectedScreen
+        }
         let preview = try #require(findPreview(in: window))
         let scroll = try #require(preview.subviews.first as? UIScrollView)
         let image = try #require(scroll.subviews.first as? UIImageView)
@@ -2247,8 +2259,13 @@ struct DetailDisplayPresentationTests {
         }
 
         try await waitFor("first screen render settled") {
-            guard let preview = self.findPreview(in: window) else { return false }
+            guard let preview = self.findPreview(in: window),
+                let expectedScreen = images.screenRenderImages[first],
+                let scroll = preview.subviews.first as? UIScrollView,
+                let imageView = scroll.subviews.first as? UIImageView
+            else { return false }
             return images.deliveredScreenRenders.contains(first)
+                && imageView.image?.cgImage === expectedScreen
                 && !self.findAllFocusControls(in: preview).isEmpty
                 && framesBox.frames["clove.detail.limitation"] != nil
         }
@@ -7225,6 +7242,7 @@ struct DetailDisplayPresentationTests {
             switch text {
             case "Back": return "clove.nav.back"
             case "Filter": return "clove.detail.filter"
+            case "More": return "clove.detail.more"
             case "Focus regions": return "clove.detail.focusToggle"
             case "Compare": return "clove.detail.compare"
             case "Hide photo grid", "Show photo grid": return "clove.detail.gridToggle"

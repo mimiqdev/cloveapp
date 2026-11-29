@@ -69,6 +69,18 @@ public struct PhotoOrdering: Sendable {
         placed[index].metadata = metadata
     }
 
+    /// Replaces a photo's scan-time EXIF orientation without affecting order or withheld state.
+    public mutating func setEXIFOrientation(
+        _ orientation: PhotoOrientation, for id: PhotoIdentity
+    ) {
+        if pending[id] != nil {
+            pending[id]?.exifOrientation = orientation
+            return
+        }
+        guard let index = placed.firstIndex(where: { $0.id == id }) else { return }
+        placed[index].exifOrientation = orientation
+    }
+
     /// Drops photos that left the opened folder, such as the sets a move to `_Rejected`
     /// took away (G1 decision 5). Unknown identities are ignored.
     public mutating func remove(_ ids: [PhotoIdentity]) {

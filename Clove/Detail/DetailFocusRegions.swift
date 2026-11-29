@@ -69,11 +69,14 @@ struct DetailFocusRegion: Hashable, Identifiable, Sendable {
         UnitPoint(x: region.centerX, y: region.centerY)
     }
 
-    init(id: String, evidence: RegionSharpnessEvidence) {
+    init(
+        id: String, evidence: RegionSharpnessEvidence,
+        transform: PhotoDisplayOrientation = .identity
+    ) {
         self.id = id
         kind = DetailFocusRegionKind(evidence.kind)
         groupIndex = evidence.groupIndex
-        region = evidence.region
+        region = transform.transformedRegion(evidence.region)
         unavailableReason =
             evidence.unavailableBecause?.rawValue
             ?? evidence.region.normalizedUnavailability?.rawValue
@@ -143,12 +146,24 @@ struct DetailFocusRegionState {
     private var faces: RegionSharpnessPathResult?
     private(set) var isAnalyzing = false
     private var analysisUnavailable = false
+    private(set) var displayOrientation = PhotoDisplayOrientation.identity
+
+    mutating func setOrientation(_ orientation: PhotoDisplayOrientation) {
+        displayOrientation = orientation
+    }
 
     /// All retained evidence mapped to presentation values before per-person and overlap filtering.
     var retainedRegions: [DetailFocusRegion] {
         var result: [DetailFocusRegion] = []
-        if let autofocus { result.append(contentsOf: Self.regions(from: autofocus, path: "af")) }
-        if let faces { result.append(contentsOf: Self.regions(from: faces, path: "face")) }
+        if let autofocus {
+            result.append(
+                contentsOf: Self.regions(from: autofocus, path: "af", transform: displayOrientation)
+            )
+        }
+        if let faces {
+            result.append(
+                contentsOf: Self.regions(from: faces, path: "face", transform: displayOrientation))
+        }
         return result
     }
 
@@ -159,8 +174,12 @@ struct DetailFocusRegionState {
     /// 3. Suppress only analysis markers that locally collide with camera AF in normalized marker
     ///    geometry, leaving separated AF and unrelated subjects visible.
     var regions: [DetailFocusRegion] {
-        let afRegions = autofocus.map { Self.regions(from: $0, path: "af") } ?? []
-        let faceRegions = faces.map { Self.regions(from: $0, path: "face") } ?? []
+        let afRegions =
+            autofocus.map { Self.regions(from: $0, path: "af", transform: displayOrientation) }
+            ?? []
+        let faceRegions =
+            faces.map { Self.regions(from: $0, path: "face", transform: displayOrientation) }
+            ?? []
         let selectedAnalysis = Self.selectPerPerson(from: faceRegions)
         let filteredAnalysis = Self.suppressLocalOverlaps(
             analysis: selectedAnalysis, against: afRegions)
@@ -277,13 +296,17 @@ struct DetailFocusRegionState {
     }
 
     private static func regions(
-        from result: RegionSharpnessPathResult, path: String
+        from result: RegionSharpnessPathResult,
+        path: String,
+        transform: PhotoDisplayOrientation
     ) -> [DetailFocusRegion] {
         guard case .regions(let evidence) = result else { return [] }
         return evidence.enumerated().map { index, evidence in
             let group = evidence.groupIndex.map { "-\($0)" } ?? ""
             return DetailFocusRegion(
-                id: "clove.detail.region.\(path).\(index)\(group)", evidence: evidence)
+                id: "clove.detail.region.\(path).\(index)\(group)",
+                evidence: evidence,
+                transform: transform)
         }
     }
 

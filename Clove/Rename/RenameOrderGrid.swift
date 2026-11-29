@@ -86,24 +86,28 @@ struct RenameOrderGrid: UIViewRepresentable {
 
         private func configure(_ cell: UICollectionViewCell, photo: GridPhoto, position: Int) {
             cell.contentConfiguration = UIHostingConfiguration {
-                MoveRejectsThumbnail(photo: photo.id, source: flow.browsing.thumbnails)
-                    .overlay(alignment: .topLeading) {
-                        Text("\(position + 1)").font(.caption.bold()).foregroundStyle(.white)
-                            .frame(minWidth: 26, minHeight: 26)
-                            .background(Color.clove.accent, in: Circle()).padding(6)
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        PhotoTileRatingBadge(rating: photo.marks.rating)
-                            .allowsHitTesting(false)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        PhotoTileLabelDot(label: photo.marks.label)
-                            .allowsHitTesting(false)
-                    }
-                    .environment(\.cloveTheme, theme ?? .light)
-                    .environment(\.appLanguage, appLanguage)
-                    .environment(\.locale, appLanguage.locale)
-                    .id(photo.id)
+                MoveRejectsThumbnail(
+                    photo: photo.id,
+                    source: flow.browsing.thumbnails,
+                    orientation: flow.browsing.displayOrientation(for: photo.id)
+                )
+                .overlay(alignment: .topLeading) {
+                    Text("\(position + 1)").font(.caption.bold()).foregroundStyle(.white)
+                        .frame(minWidth: 26, minHeight: 26)
+                        .background(Color.clove.accent, in: Circle()).padding(6)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    PhotoTileRatingBadge(rating: photo.marks.rating)
+                        .allowsHitTesting(false)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    PhotoTileLabelDot(label: photo.marks.label)
+                        .allowsHitTesting(false)
+                }
+                .environment(\.cloveTheme, theme ?? .light)
+                .environment(\.appLanguage, appLanguage)
+                .environment(\.locale, appLanguage.locale)
+                .id(photo.id)
             }.margins(.all, 0)
 
             let tileAccessibility = cell.contentView

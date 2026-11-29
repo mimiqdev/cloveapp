@@ -104,6 +104,13 @@ public struct FolderPhotos: Sendable {
         gridPhotos[id]?.metadata = metadata
     }
 
+    /// Records the scan-time EXIF orientation used as the baseline for lossless rotation.
+    public mutating func setEXIFOrientation(
+        _ orientation: PhotoOrientation, for id: PhotoIdentity
+    ) {
+        gridPhotos[id]?.exifOrientation = orientation
+    }
+
     /// Records the camera body I4 read for one photo, which grouping separates photos by
     /// (PRD P0-11, G1's Grouping row).
     ///

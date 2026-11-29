@@ -32,6 +32,7 @@ struct DetailMarkingActions {
     /// Submits the visible group's finishing action and starts its auto-advance.
     var finishGroup: (GroupFinishingPlan) -> Void = { _ in }
     var undo: (() -> Void)? = nil
+    var rotate: ((RotationDirection, GridPhoto) -> Void)? = nil
     var backToGrid: (() -> Void)? = nil
     var photoTapped: () -> Void = {}
 }
@@ -155,6 +156,11 @@ struct DetailMarkingView: View {
     @State private var inspectedFocusRegionID: String?
     @State private var focusTracking = DetailFocusTrackingState()
 
+    private struct DisplayOrientationKey: Equatable {
+        let photoID: PhotoIdentity
+        let orientation: PhotoDisplayOrientation
+    }
+
     /// Detail pixels on screen; the grid thumbnail stands in until these arrive.
     @State private var shown: DetailImage?
     @State private var shownPhoto: PhotoIdentity?
@@ -270,8 +276,20 @@ struct DetailMarkingView: View {
                 inspectedFocusRegionID = nil
                 pendingRestoredZoom = nil
                 focusAnalysisID = UUID()
-                focusRegionState = DetailFocusRegionState()
+                var regionState = DetailFocusRegionState()
+                regionState.setOrientation(currentDisplayOrientation)
+                focusRegionState = regionState
                 focusTracking.cancelPendingRecenter()
+            }
+            .onChange(
+                of: DisplayOrientationKey(
+                    photoID: photo.id, orientation: currentDisplayOrientation),
+                initial: true
+            ) { oldKey, newKey in
+                focusRegionState.setOrientation(newKey.orientation)
+                if oldKey.photoID == newKey.photoID, oldKey.orientation != newKey.orientation {
+                    resetZoomAfterRotation()
+                }
             }
             .onChange(of: browsing.folderLocationLoss != nil) { _, isLost in
                 guard isShowingProgressiveZoomState else { return }
@@ -638,6 +656,9 @@ struct DetailMarkingView: View {
                             }
                         }
                         detailFilterButton
+                        if !emptyFromFilterSelection {
+                            detailMoreMenu
+                        }
                     }
                 } marks: {
                     Optional<ToolbarItem<Void, EmptyView>>.none
@@ -711,6 +732,35 @@ struct DetailMarkingView: View {
             identifierPrefix: "clove.detail.filter",
             onMoreFilters: canPresentMetadataFilters ? { activeSheet = .metadataFilters } : nil
         )
+    }
+
+    private var detailMoreMenu: some View {
+        Menu {
+            Button {
+                rotate(.clockwise)
+            } label: {
+                Label(
+                    AppLocalization.string("Rotate Right", language: language),
+                    systemImage: "rotate.right")
+            }
+            .disabled(!browsing.canMark)
+            .accessibilityIdentifier("clove.detail.rotateRight")
+
+            Button {
+                rotate(.counterClockwise)
+            } label: {
+                Label(
+                    AppLocalization.string("Rotate Left", language: language),
+                    systemImage: "rotate.left")
+            }
+            .disabled(!browsing.canMark)
+            .accessibilityIdentifier("clove.detail.rotateLeft")
+        } label: {
+            Label(AppLocalization.string("More", language: language), systemImage: "ellipsis")
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel(AppLocalization.string("More", language: language))
+        .accessibilityIdentifier("clove.detail.more")
     }
 
     private var detailToolbarTitle: some View {
@@ -798,6 +848,9 @@ struct DetailMarkingView: View {
                     }
                 } tools: {
                     detailFilterButton
+                    if !emptyFromFilterSelection {
+                        detailMoreMenu
+                    }
                     if !isDuoExpanded, !isDuoCover, !emptyFromFilterSelection {
                         focusRegionsToggle
                         if !usesInspectionPill, canEnterCompare {
@@ -1682,7 +1735,7 @@ struct DetailMarkingView: View {
         DetailProgressiveDecodeSupport.showsProgressiveState(
             scale: scale,
             zoomModeIsFullResolution: isAtFullResolution,
-            fullResolutionPixels: shown?.fullResolutionPixels,
+            fullResolutionPixels: displayedFullResolutionPixels(for: shown),
             viewSize: viewSize,
             screenScale: displayScale,
             isFullResolutionUpgradeInFlight: isFullResolutionUpgradeInFlight,
@@ -1728,9 +1781,10 @@ struct DetailMarkingView: View {
 
     /// The zoomable preview and the states that must not look like a loaded image.
     private var previewArea: some View {
-        DetailZoomView(
-            image: shown?.image ?? placeholder,
-            fullResolutionPixels: shown?.fullResolutionPixels,
+        let orientation = currentDisplayOrientation
+        return DetailZoomView(
+            image: (shown?.image ?? placeholder).map(orientation.orientedImage),
+            fullResolutionPixels: displayedFullResolutionPixels(for: shown),
             command: command,
             doubleTapZoomEnabled: settings.doubleTap != .off,
             rules: rules,
@@ -2399,14 +2453,14 @@ struct DetailMarkingView: View {
                 // The opening scale was converted to this photo's 100%, so a later render corrects
                 // against this photo's size rather than the previous one's.
                 zoomMode = .fullResolution(
-                    anchor: openingAnchor, size: image.fullResolutionPixels)
+                    anchor: openingAnchor, size: displayedFullResolutionPixels(for: image))
             }
             setZoom(.scale(opening, anchor: openingAnchor.unitPoint))
             // The group's retained zoom may need more pixels than the preview holds (G1 "Preview,
             // detail (I2)").
             if keepsPosition && !isLoadingFit { upgradeIfNeeded() }
         } else if case .fullResolution(let chosen, let targetSize) = zoomMode, viewSize.width > 0 {
-            if let pixels = image.fullResolutionPixels {
+            if let pixels = displayedFullResolutionPixels(for: image) {
                 if let target = DetailZoom.retargetedFullResolutionScale(
                     from: targetSize, to: pixels, viewSize: viewSize, screenScale: displayScale)
                 {
@@ -2421,7 +2475,7 @@ struct DetailMarkingView: View {
                 }
             } else if previewOnly,
                 let target = DetailZoom.fullResolutionTarget(
-                    nativePixels: nil, shownPixels: pixelSize(image), viewSize: viewSize,
+                    nativePixels: nil, shownPixels: displayedPixelSize(image), viewSize: viewSize,
                     screenScale: displayScale, previewIsAll: true)
             {
                 // The render that was going to supply the size failed, so the preview is all this
@@ -2453,7 +2507,7 @@ struct DetailMarkingView: View {
     /// or nil while its 100% is a RAW's and that size is unknown (PRD P0-04; G1 "Preview,
     /// detail (I2)").
     private func nativeFullResolutionScale(for image: DetailImage) -> CGFloat? {
-        guard let pixels = image.fullResolutionPixels else { return nil }
+        guard let pixels = displayedFullResolutionPixels(for: image) else { return nil }
         return DetailZoom.fullResolutionTarget(
             nativePixels: pixels, shownPixels: pixels, viewSize: viewSize,
             screenScale: displayScale)
@@ -2552,7 +2606,7 @@ struct DetailMarkingView: View {
         if !DetailProgressiveDecodeSupport.shouldRetainProgressiveDecodeAboveFit(
             scale: value,
             zoomModeIsFullResolution: isAtFullResolution,
-            fullResolutionPixels: shown?.fullResolutionPixels,
+            fullResolutionPixels: displayedFullResolutionPixels(for: shown),
             viewSize: viewSize,
             screenScale: displayScale,
             isFullResolutionUpgradeInFlight: isFullResolutionUpgradeInFlight)
@@ -2626,12 +2680,13 @@ struct DetailMarkingView: View {
     private func recenterZoomToFocusRegion(_ region: DetailFocusRegion) {
         guard let shown else { return }
         let chosen = DetailZoomAnchor(x: region.centre.x, y: region.centre.y)
-        zoomMode = .fullResolution(anchor: chosen, size: shown.fullResolutionPixels)
+        let nativePixels = displayedFullResolutionPixels(for: shown)
+        zoomMode = .fullResolution(anchor: chosen, size: nativePixels)
         inspectedFocusRegionID = region.id
         let targetScale: CGFloat
-        if let pixels = shown.fullResolutionPixels,
+        if let pixels = nativePixels,
             let resolved = DetailZoom.fullResolutionTarget(
-                nativePixels: pixels, shownPixels: pixelSize(shown),
+                nativePixels: pixels, shownPixels: displayedPixelSize(shown),
                 viewSize: viewSize, screenScale: displayScale, previewIsAll: previewOnly)
         {
             targetScale = resolved
@@ -2652,7 +2707,7 @@ struct DetailMarkingView: View {
         DetailProgressiveDecodeSupport.isAtOrAboveFullResolution(
             scale: scale,
             zoomModeIsFullResolution: isAtFullResolution,
-            fullResolutionPixels: shown?.fullResolutionPixels,
+            fullResolutionPixels: displayedFullResolutionPixels(for: shown),
             viewSize: viewSize,
             screenScale: displayScale)
     }
@@ -2716,9 +2771,10 @@ struct DetailMarkingView: View {
     private func inspectFullResolution(at anchor: UnitPoint) {
         guard let shown else { return }
         let chosen = DetailZoomAnchor(x: anchor.x, y: anchor.y)
-        zoomMode = .fullResolution(anchor: chosen, size: shown.fullResolutionPixels)
+        let nativePixels = displayedFullResolutionPixels(for: shown)
+        zoomMode = .fullResolution(anchor: chosen, size: nativePixels)
         if let target = DetailZoom.fullResolutionTarget(
-            nativePixels: shown.fullResolutionPixels, shownPixels: pixelSize(shown),
+            nativePixels: nativePixels, shownPixels: displayedPixelSize(shown),
             viewSize: viewSize, screenScale: displayScale, previewIsAll: previewOnly)
         {
             setZoom(.scale(target, anchor: anchor))
@@ -2752,14 +2808,15 @@ struct DetailMarkingView: View {
             scale > DetailFitScale.tolerance,
             let shown,
             let target = DetailZoom.fullResolutionTarget(
-                nativePixels: shown.fullResolutionPixels, shownPixels: pixelSize(shown),
+                nativePixels: displayedFullResolutionPixels(for: shown),
+                shownPixels: displayedPixelSize(shown),
                 viewSize: size, screenScale: displayScale, previewIsAll: previewOnly),
             target > DetailFitScale.tolerance,
             force || abs(target - scale) > 0.005
         else { return }
         let anchor =
             focusTracking.isTracking ? chosen : (probe.container?.zoomSnapshot?.anchor ?? chosen)
-        zoomMode = .fullResolution(anchor: anchor, size: shown.fullResolutionPixels)
+        zoomMode = .fullResolution(anchor: anchor, size: displayedFullResolutionPixels(for: shown))
         setZoom(.scale(target, anchor: anchor.unitPoint))
     }
 
@@ -2778,7 +2835,7 @@ struct DetailMarkingView: View {
         if !DetailProgressiveDecodeSupport.shouldRetainProgressiveDecodeAboveFit(
             scale: scale,
             zoomModeIsFullResolution: isAtFullResolution,
-            fullResolutionPixels: shown?.fullResolutionPixels,
+            fullResolutionPixels: displayedFullResolutionPixels(for: shown),
             viewSize: viewSize,
             screenScale: displayScale,
             isFullResolutionUpgradeInFlight: isFullResolutionUpgradeInFlight)
@@ -3016,6 +3073,16 @@ struct DetailMarkingView: View {
                 isZoomed: isZoomed, touchCount: touchCount, allowsMarking: browsing.canMark))
     }
 
+    /// Rotates the open photo 90 degrees without triggering auto-advance.
+    private func rotate(_ direction: RotationDirection) {
+        tapPickerDismissToken += 1
+        apply(
+            rules.result(
+                for: .rotate(direction),
+                marks: browsing.shownMarks(for: photo.id),
+                allowsMarking: browsing.canMark))
+    }
+
     /// Applies one resolved marking input and asks the screen to start the advance it asks for
     /// (PRD Auto-advance).
     ///
@@ -3023,13 +3090,19 @@ struct DetailMarkingView: View {
     /// here, so the mark path is one function. A result that changes nothing writes nothing and
     /// advances nothing (PRD P0-06 acceptance).
     private func apply(_ result: MarkingResult) {
+        var resolvedActions = actions
+        if resolvedActions.rotate == nil {
+            resolvedActions.rotate = { direction, target in
+                browsing.rotatePhoto(target.id, direction: direction)
+            }
+        }
         Self.apply(
             result,
             currentTimelineGroup: currentTimelineGroup,
             expandedGroup: expandedGroup,
             photo: photo,
             canMark: browsing.canMark,
-            actions: actions,
+            actions: resolvedActions,
             undo: undo,
             dismissGestureGuide: dismissGestureGuide)
     }
@@ -3064,6 +3137,9 @@ struct DetailMarkingView: View {
             actions.step(1)
         case .undo:
             undo()
+        case .rotate(let direction):
+            guard canMark else { return }
+            actions.rotate?(direction, photo)
         case .toggleGroupFocus:
             if expandedGroup != nil {
                 actions.collapseGroup()
@@ -3146,11 +3222,37 @@ struct DetailMarkingView: View {
     ///
     /// Before the first image arrives the preview's drawn size is unknown, so the view's long
     /// edge stands in; that only affects a JPEG's display raster, never a RAW render.
+    private var currentDisplayOrientation: PhotoDisplayOrientation {
+        browsing.displayOrientation(for: photo.id)
+    }
+
+    private func displayedFullResolutionPixels(for image: DetailImage?) -> CGSize? {
+        image?.fullResolutionPixels.map(currentDisplayOrientation.transformedSize)
+    }
+
+    private func displayedPixelSize(_ image: DetailImage) -> CGSize {
+        currentDisplayOrientation.transformedSize(pixelSize(image))
+    }
+
+    private func resetZoomAfterRotation() {
+        cancelUpgradeTask()
+        inspectedFocusRegionID = nil
+        focusTracking.reset()
+        pendingRestoredZoom = nil
+        keptZoom = nil
+        keptScale = nil
+        keptNativeScale = nil
+        zoomMode = .fit
+        if scale > DetailFitScale.tolerance || (probe.container?.isZoomed ?? false) {
+            setZoom(.fit)
+        }
+    }
+
     private func requestPixels(scale requestedScale: CGFloat) -> Int {
         let longEdge: CGFloat
         if let shown {
             let fitted = DetailZoom.fittedSize(
-                imagePixels: pixelSize(shown), viewSize: viewSize)
+                imagePixels: displayedPixelSize(shown), viewSize: viewSize)
             longEdge = max(fitted.width, fitted.height)
         } else {
             longEdge = max(viewSize.width, viewSize.height)
@@ -3173,7 +3275,7 @@ struct DetailMarkingView: View {
         if scale <= DetailFitScale.tolerance {
             return AppLocalization.string("Fit", language: language)
         }
-        if let shown, viewSize.width > 0, let pixels = shown.fullResolutionPixels,
+        if let shown, viewSize.width > 0, let pixels = displayedFullResolutionPixels(for: shown),
             DetailZoom.isFullResolution(
                 scale: scale, nativePixels: pixels, viewSize: viewSize,
                 screenScale: displayScale)

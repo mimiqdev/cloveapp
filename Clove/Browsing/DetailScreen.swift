@@ -311,6 +311,10 @@ struct DetailScreen: View {
                 schedule(advance)
             },
             undo: { performUndo() },
+            rotate: { direction, photo in
+                autoAdvance.cancel()
+                browsing.rotatePhoto(photo.id, direction: direction)
+            },
             backToGrid: { performBackToGrid() },
             photoTapped: { dismissAllReviewedToast() })
     }

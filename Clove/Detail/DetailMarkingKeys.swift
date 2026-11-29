@@ -36,6 +36,8 @@ extension MarkingKey {
         self.init(
             specialKey: specialKey,
             characters: press.characters,
+            isCloseBracket: press.key == "]" || press.characters == "]",
+            isOpenBracket: press.key == "[" || press.characters == "[",
             hasControlOrOption: !press.modifiers.isDisjoint(with: [.control, .option]),
             hasCommand: press.modifiers.contains(.command),
             hasShift: press.modifiers.contains(.shift),
@@ -43,6 +45,7 @@ extension MarkingKey {
     }
 
     /// The key for one UIKit hardware press, or nil when the detail view leaves the press alone.
+    @MainActor
     init?(_ key: UIKey) {
         let specialKey: HardwareSpecialKey? =
             switch key.keyCode {
@@ -61,6 +64,10 @@ extension MarkingKey {
         self.init(
             specialKey: specialKey,
             characters: characters,
+            isCloseBracket: key.keyCode == .keyboardCloseBracket
+                || key.charactersIgnoringModifiers == "]",
+            isOpenBracket: key.keyCode == .keyboardOpenBracket
+                || key.charactersIgnoringModifiers == "[",
             hasControlOrOption: !modifiers.isDisjoint(with: [.control, .alternate]),
             hasCommand: modifiers.contains(.command),
             hasShift: modifiers.contains(.shift),
@@ -70,6 +77,8 @@ extension MarkingKey {
     private init?(
         specialKey: HardwareSpecialKey?,
         characters: String,
+        isCloseBracket: Bool,
+        isOpenBracket: Bool,
         hasControlOrOption: Bool,
         hasCommand: Bool,
         hasShift: Bool,
@@ -77,9 +86,20 @@ extension MarkingKey {
     ) {
         guard !hasControlOrOption else { return nil }
         if hasCommand {
-            guard !hasShift, isUndoLetter else { return nil }
-            self = .undo
-            return
+            guard !hasShift else { return nil }
+            if isUndoLetter {
+                self = .undo
+                return
+            }
+            if isCloseBracket || characters == "]" {
+                self = .rotate(.clockwise)
+                return
+            }
+            if isOpenBracket || characters == "[" {
+                self = .rotate(.counterClockwise)
+                return
+            }
+            return nil
         }
         if let specialKey {
             switch specialKey {

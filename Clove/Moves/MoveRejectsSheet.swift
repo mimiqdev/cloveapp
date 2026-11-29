@@ -110,16 +110,20 @@ struct MoveRejectsSheet: View {
         let entries = Array(plan.readyEntries.prefix(4))
         return ZStack {
             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                MoveRejectsThumbnail(photo: entry.identity, source: flow.thumbnails)
-                    .frame(width: 72, height: 96)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6).stroke(
-                            Color.clove.bg.canvas, lineWidth: 2)
-                    }
-                    .rotationEffect(.degrees(Double(index) * 9 - 14))
-                    .offset(
-                        x: CGFloat(index) * 20 - CGFloat(entries.count - 1) * 10,
-                        y: CGFloat(index) * 3)
+                MoveRejectsThumbnail(
+                    photo: entry.identity,
+                    source: flow.thumbnails,
+                    orientation: flow.displayOrientation(for: entry.identity)
+                )
+                .frame(width: 72, height: 96)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6).stroke(
+                        Color.clove.bg.canvas, lineWidth: 2)
+                }
+                .rotationEffect(.degrees(Double(index) * 9 - 14))
+                .offset(
+                    x: CGFloat(index) * 20 - CGFloat(entries.count - 1) * 10,
+                    y: CGFloat(index) * 3)
             }
         }
         .frame(height: 120)
@@ -161,11 +165,17 @@ struct MoveRejectsSheet: View {
 struct MoveRejectsThumbnail: View {
     let photo: PhotoIdentity
     let source: any GridThumbnailSource
+    var orientation: PhotoDisplayOrientation = .identity
     @State private var image: CGImage?
 
-    init(photo: PhotoIdentity, source: any GridThumbnailSource) {
+    init(
+        photo: PhotoIdentity,
+        source: any GridThumbnailSource,
+        orientation: PhotoDisplayOrientation = .identity
+    ) {
         self.photo = photo
         self.source = source
+        self.orientation = orientation
         if case .image(let cached) = source.cachedThumbnail(for: photo) {
             _image = State(initialValue: cached)
         }
@@ -175,7 +185,9 @@ struct MoveRejectsThumbnail: View {
         GeometryReader { geometry in
             Group {
                 if let image {
-                    Image(decorative: image, scale: 1).resizable().scaledToFill()
+                    Image(decorative: orientation.orientedImage(image), scale: 1)
+                        .resizable()
+                        .scaledToFill()
                 } else {
                     Rectangle().fill(Color.clove.surface.card)
                 }

@@ -1551,7 +1551,10 @@ struct BrowsingLayoutTests {
             #expect(toggleIdx < filterIdx)
             #expect(snapshot.trailingRawTokens[toggleIdx..<filterIdx].contains("<spacer>"))
             #expect(!snapshot.trailingRawTokens[filterIdx...].contains("<spacer>"))
-            #expect(snapshot.trailingIDs == ["clove.detail.gridToggle", "clove.detail.filter"])
+            #expect(
+                snapshot.trailingIDs == [
+                    "clove.detail.gridToggle", "clove.detail.filter", "clove.detail.more",
+                ])
         } else {
             #expect(snapshot.frame(for: "clove.duo.undo") == nil)
             #expect(snapshot.frame(for: "clove.detail.undo") == nil)
@@ -1560,12 +1563,12 @@ struct BrowsingLayoutTests {
                 Comment(rawValue: "unexpected leadingIDs: \(snapshot.description)"))
             #expect(backFrame.maxX <= toggleFrame.minX + 2)
             #expect(toggleFrame.maxX < filterFrame.minX)
-            #expect(snapshot.trailingIDs == ["clove.detail.filter"])
+            #expect(snapshot.trailingIDs == ["clove.detail.filter", "clove.detail.more"])
             let navBar = try #require(findNavigationBar(in: window))
             let trailingRawCount =
                 navBar.topItem?.trailingItemGroups.flatMap(\.barButtonItems).count ?? 0
             #expect(snapshot.rawLeadingItemCount == 2)
-            #expect(trailingRawCount == 1)
+            #expect(trailingRawCount == 2)
         }
     }
 
@@ -1656,7 +1659,7 @@ struct BrowsingLayoutTests {
             let filterFrame = try #require(snapshot.frame(for: "clove.detail.filter"))
 
             #expect(snapshot.leadingIDs == ["clove.nav.back", "clove.detail.gridToggle"])
-            #expect(snapshot.trailingIDs == ["clove.detail.filter"])
+            #expect(snapshot.trailingIDs == ["clove.detail.filter", "clove.detail.more"])
             #expect(snapshot.bottomToolbarIDs.isEmpty)
             #expect(!snapshot.contains("clove.grid.more"))
             #expect(!snapshot.contains("clove.grid.moveRejects"))
@@ -1676,13 +1679,13 @@ struct BrowsingLayoutTests {
             #expect(toggleFrame.maxX <= infoFrame.minX + 2)
             #expect(infoFrame.maxX <= filterFrame.minX + 2)
 
-            // No system overflow (`...`) in top bar: exactly 2 leading items + 1 trailing item.
+            // No system overflow (`...`) in top bar: exactly 2 leading items + 2 trailing items.
             let leadingRawCount =
                 navBar.topItem?.leadingItemGroups.flatMap(\.barButtonItems).count ?? 0
             let trailingRawCount =
                 navBar.topItem?.trailingItemGroups.flatMap(\.barButtonItems).count ?? 0
             #expect(leadingRawCount == 2)
-            #expect(trailingRawCount == 1)
+            #expect(trailingRawCount == 2)
             #expect(
                 barButtonSubviews(in: navBar, relativeTo: window).count
                     >= 3)
@@ -2258,14 +2261,16 @@ struct BrowsingLayoutTests {
             if host.traitCollection.verticalBarEdge != .unspecified {
                 #expect(snapshot.leadingIDs == ["clove.nav.back"])
                 #expect(
-                    snapshot.trailingIDs == ["clove.detail.focusToggle", "clove.detail.filter"])
+                    snapshot.trailingIDs == [
+                        "clove.detail.focusToggle", "clove.detail.filter", "clove.detail.more",
+                    ])
                 #expect(backFrame.maxY < focusFrame.minY)
                 #expect(focusFrame.minY - backFrame.maxY >= 18)
                 #expect(focusFrame.maxY < filterFrame.minY)
                 #expect(filterFrame.minY - focusFrame.maxY >= 18)
             } else {
                 #expect(snapshot.leadingIDs == ["clove.nav.back", "clove.detail.focusToggle"])
-                #expect(snapshot.trailingIDs == ["clove.detail.filter"])
+                #expect(snapshot.trailingIDs == ["clove.detail.filter", "clove.detail.more"])
             }
 
             let cornerOverlayFrame = try #require(
@@ -3354,7 +3359,9 @@ struct BrowsingLayoutTests {
             if matches("Filter") {
                 return isDetailScreen ? "clove.detail.filter" : "clove.grid.filter"
             }
-            if matches("More") { return "clove.grid.more" }
+            if matches("More") {
+                return isDetailScreen ? "clove.detail.more" : "clove.grid.more"
+            }
             if matches("Compare") { return "clove.detail.compare" }
             if matches("Info") { return "clove.detail.info" }
             if matches("Undo") { return usesVerticalBar ? "clove.duo.undo" : "clove.detail.undo" }

@@ -147,8 +147,12 @@ struct MoveRejectsDetailsSheet: View {
 
     private func rowView(_ row: RejectMoveDetails.Row) -> some View {
         HStack(spacing: 12) {
-            MoveRejectsThumbnail(photo: row.id, source: browsing.thumbnails)
-                .frame(width: 44, height: 44)
+            MoveRejectsThumbnail(
+                photo: row.id,
+                source: browsing.thumbnails,
+                orientation: browsing.displayOrientation(for: row.id)
+            )
+            .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.fileName).font(.subheadline.weight(.semibold))
                 Text(AppLocalization.string(row.reason, language: language))

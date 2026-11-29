@@ -144,6 +144,28 @@ struct GridBatchBar: View {
 
             Button {
                 tapPicker?.dismiss()
+                browsing.rotateBatch(.clockwise)
+            } label: {
+                Label(
+                    AppLocalization.string("Rotate Right", language: language),
+                    systemImage: "rotate.right")
+            }
+            .disabled(!canOperate)
+            .accessibilityIdentifier("clove.grid.batch.rotateRight")
+
+            Button {
+                tapPicker?.dismiss()
+                browsing.rotateBatch(.counterClockwise)
+            } label: {
+                Label(
+                    AppLocalization.string("Rotate Left", language: language),
+                    systemImage: "rotate.left")
+            }
+            .disabled(!canOperate)
+            .accessibilityIdentifier("clove.grid.batch.rotateLeft")
+
+            Button {
+                tapPicker?.dismiss()
                 onKeywords()
             } label: {
                 Label(

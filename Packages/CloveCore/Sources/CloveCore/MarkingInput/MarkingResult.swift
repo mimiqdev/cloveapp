@@ -20,6 +20,9 @@ public enum MarkingResult: Hashable, Sendable {
     /// Undo the last change; the undo stack belongs to C5 (PRD Undo row and `⌘Z`).
     case undo
 
+    /// Rotate the current photo without changing its culling status or starting auto-advance.
+    case rotate(RotationDirection)
+
     /// Toggle between Timeline collapsed stack and Group Focus (`Return`).
     case toggleGroupFocus
 
