@@ -109,16 +109,17 @@ final class CloveFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testGroupPickerJumpsToMemberThenFoldsToTimeline() {
+    func testGroupPickerJumpsToMemberThenFoldsToTimeline() throws {
+        try XCTSkipUnless(
+            UIDevice.current.userInterfaceIdiom == .phone,
+            "Nine-photo overflow fixture fits without overflowing on landscape iPad"
+        )
         let app = launchSample([
             "CLOVE_TEST_LIBRARY_GROUP_STATE": "unmarked", "CLOVE_TEST_LIBRARY_OVERFLOW_GROUP": "1",
         ])
         defer { app.terminate() }
         app.openSampleFolder()
         app.clove("grid.group.burst-2696").tapWhenReady()
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            app.clove("detail.gridToggle").tapWhenReady()
-        }
         app.clove("detail.filmstrip.group.gridPicker").tapWhenReady()
         app.clove("detail.groupPicker.photo.mmq02806").tapWhenReady()
         app.clove("detail.fileName").expectLabel("MMQ02806.ARW")
@@ -141,6 +142,7 @@ final class CloveFlowTests: XCTestCase {
         app.clove("grid.moveRejects").tapWhenReady()
         app.clove("moves.confirmation").expectLabel("Move 2 rejected photos")
         app.clove("moves.confirm").tapWhenReady()
+        app.staticTexts["Moved 1 to _Rejected"].firstMatch.expectVisible()
         app.clove("moves.toast.action").tapWhenReady()
         app.clove("moves.details.row.mmq02685").expectVisible()
         app.clove("moves.details.done").tapWhenReady()
