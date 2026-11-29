@@ -420,4 +420,24 @@ import Testing
         #expect(tieResult.advisory(for: "subject") == .soft)
         #expect(tieResult.advisory(for: "peer") == .best)
     }
+
+    @Test func nanCoordinatesRankConsistentlyAfterFiniteValues() {
+        let validEyeA = evidence(
+            .eye, groupIndex: 0,
+            region: NormalizedRegion(x: .nan, y: 0.2, width: 0.05, height: 0.05), score: 250)
+        let validEyeB = evidence(
+            .eye, groupIndex: 0,
+            region: NormalizedRegion(x: 0.2, y: 0.2, width: 0.05, height: 0.05), score: 250)
+        // NaN width/height normalize to 0 area, while tied-score NaN centerX loses to finite centerX.
+        let subjectA = analysis(faces: [validEyeA, validEyeB])
+        let subjectB = analysis(faces: [validEyeB, validEyeA])
+        let peer = analysis(faces: [evidence(.eye, groupIndex: 0, score: 100)])
+
+        for subject in [subjectA, subjectB] {
+            let result = GroupSharpnessComparison.evaluate(
+                orderedPhotoIDs: ["s", "p"], analyses: ["s": subject, "p": peer])
+            #expect(result.advisory(for: "s") == .best)
+            #expect(result.advisory(for: "p") == .soft)
+        }
+    }
 }

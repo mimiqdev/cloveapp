@@ -177,7 +177,7 @@ public struct RegionSharpnessAnalyzer: Sendable {
                 autofocus: initialAutofocus,
                 faces: Self.facePath(
                     detection: detectionStage.outcome, faces: faces,
-                    preview: detectionStage.preview, evidence: initialFaceEvidence),
+                    previewFailure: detectionStage.previewFailure, evidence: initialFaceEvidence),
                 acquisitionFailure: nil,
                 timings: RegionSharpnessTimings(
                     metadataRead: metadata.duration,
@@ -196,7 +196,7 @@ public struct RegionSharpnessAnalyzer: Sendable {
                 autofocus: initialAutofocus,
                 faces: Self.facePath(
                     detection: detectionStage.outcome, faces: faces,
-                    preview: detectionStage.preview, evidence: initialFaceEvidence),
+                    previewFailure: detectionStage.previewFailure, evidence: initialFaceEvidence),
                 acquisitionFailure: nil,
                 timings: RegionSharpnessTimings(
                     metadataRead: metadata.duration,
@@ -227,7 +227,7 @@ public struct RegionSharpnessAnalyzer: Sendable {
             autofocus: finalAutofocus,
             faces: Self.facePath(
                 detection: detectionStage.outcome, faces: faces,
-                preview: detectionStage.preview, evidence: scored.faces),
+                previewFailure: detectionStage.previewFailure, evidence: scored.faces),
             acquisitionFailure: scored.failure,
             timings: RegionSharpnessTimings(
                 metadataRead: metadata.duration,
@@ -306,10 +306,10 @@ public struct RegionSharpnessAnalyzer: Sendable {
             scoringDuration: scoring.duration)
     }
 
-    /// One detection stage's recorded facts: the preview it read, the detection outcome, and
-    /// each read's duration.
+    /// One detection stage's recorded facts: only the failure reason (never the preview
+    /// `CGImage`), detection outcome, and stage durations so preview pixels release right away.
     private struct DetectionStage {
-        let preview: Result<CGImage, RegionImageFailure>?
+        let previewFailure: RegionImageFailure?
         let previewDuration: ContinuousClock.Duration?
         let outcome: FaceDetectionOutcome?
         let detectionDuration: ContinuousClock.Duration?
@@ -328,10 +328,12 @@ public struct RegionSharpnessAnalyzer: Sendable {
             "SharpnessFaceDetection", id: Self.signposter.makeSignpostID())
         let preview = await measure { await reader.preview(request) }
         guard case .success(let image) = preview.value else {
+            let failure: RegionImageFailure? =
+                if case .failure(let reason) = preview.value { reason } else { nil }
             Self.signposter.endInterval("SharpnessFaceDetection", detectionInterval)
             await stages.exit(.faceDetection)
             return DetectionStage(
-                preview: preview.value, previewDuration: preview.duration, outcome: nil,
+                previewFailure: failure, previewDuration: preview.duration, outcome: nil,
                 detectionDuration: nil)
         }
         let start = ContinuousClock.now
@@ -339,7 +341,7 @@ public struct RegionSharpnessAnalyzer: Sendable {
         Self.signposter.endInterval("SharpnessFaceDetection", detectionInterval)
         await stages.exit(.faceDetection)
         return DetectionStage(
-            preview: preview.value, previewDuration: preview.duration, outcome: outcome,
+            previewFailure: nil, previewDuration: preview.duration, outcome: outcome,
             detectionDuration: start.duration(to: .now))
     }
 
@@ -504,7 +506,7 @@ public struct RegionSharpnessAnalyzer: Sendable {
 
     private static func facePath(
         detection: FaceDetectionOutcome?, faces: [DetectedFaceRegion],
-        preview: Result<CGImage, RegionImageFailure>?, evidence: [RegionSharpnessEvidence]
+        previewFailure: RegionImageFailure?, evidence: [RegionSharpnessEvidence]
     ) -> RegionSharpnessPathResult {
         switch detection {
         case .faces(let detected):
@@ -512,14 +514,10 @@ public struct RegionSharpnessAnalyzer: Sendable {
         case .failed(let message):
             return .unavailable(.faceDetectionFailed(message))
         case nil:
-            switch preview {
-            case .success:
-                return .unavailable(.faceDetectionFailed("detection did not run"))
-            case .failure(let failure):
-                return .unavailable(.previewFailed(failure))
-            case nil:
-                return .unavailable(.faceDetectionFailed("detection did not run"))
+            if let previewFailure {
+                return .unavailable(.previewFailed(previewFailure))
             }
+            return .unavailable(.faceDetectionFailed("detection did not run"))
         }
     }
 }

@@ -882,6 +882,54 @@ private func until(
         await scheduler.close()
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledGenerationHoldingStageSlotStillCountsAgainstReplacementBudget() async throws {
+        let reader = GatedSharpnessReader()
+        reader.setProperties(afInfoProperties(), for: "same.arw")
+        reader.setProperties(afInfoProperties(), for: "third.arw")
+        let detector = GatedSharpnessDetector()
+        reader.reads.hold(.preview)
+        defer { reader.reads.release(.preview) }
+
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(reader: reader, faces: detector),
+            metadataWorkers: 2,
+            detectionWorkers: 2)
+
+        // Generation 1 enters `.faceDetection` (slot 1 of 2) and blocks in an uncancellable preview.
+        let oldSame = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
+        try await reader.reads.waitUntilParked(.preview)
+
+        // Invalidating drops generation 1 while it still holds slot 1, then immediately starts
+        // generation 2 for the exact same key (slot 2 of 2).
+        await scheduler.invalidate(sources: [URL(fileURLWithPath: "/tmp/folder/same.arw")])
+        #expect(await oldSame.value == nil)
+        let newSame = Task { await scheduler.analyzeCurrent(photoRequest("same", revision: 1)) }
+        try await reader.reads.waitUntilParked(.preview)
+
+        // Both overlapping generations must occupy the 2 `.faceDetection` slots independently, so
+        // a third photo queues rather than exceeding the budget or sharing generation 1's token.
+        let third = Task { await scheduler.analyzeCurrent(photoRequest("third", revision: 1)) }
+        try await until("third photo queues while old and replacement occupy both slots") {
+            let stage = await scheduler.snapshot().stages[.faceDetection]
+            return stage?.active == 2 && stage?.queued == 1
+        }
+        #expect(reader.previewCounts["third.arw"] == nil)
+
+        // Releasing only generation 1 frees its own slot for `third`, leaving generation 2 still
+        // holding its own slot in `reader.preview`.
+        #expect(reader.reads.releaseNext(.preview))
+        try await reader.reads.waitUntilParked(.preview)
+        #expect(reader.previewCounts["third.arw"] == 1)
+        #expect(await scheduler.snapshot().stages[.faceDetection]?.active == 2)
+
+        reader.reads.release(.preview)
+        #expect(await newSame.value != nil)
+        #expect(await third.value != nil)
+        #expect(reader.peakPreview <= 2)
+        await scheduler.close()
+    }
+
     @Test(.timeLimit(.minutes(1))) func invalidateCancelsOnlyMatchingPhotos() async throws {
         // #3: iteration is over a copy of the keys, so dropping inside the loop is safe, and
         // only the invalidated photo's work is dropped.

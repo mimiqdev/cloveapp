@@ -86,24 +86,34 @@ public actor RegionSharpnessScheduler {
     private let baseAnalyzer: RegionSharpnessAnalyzer
     private let results: RegionSharpnessResultStore
 
+    /// Stage slot ownership identity: pairing the job key with its generation prevents an
+    /// invalidated generation draining an uncancellable read from sharing or releasing a
+    /// replacement job's stage slot.
+    private struct StageToken: Hashable, Sendable {
+        let key: SharpnessResultKey
+        let generation: Int
+    }
+
     private struct StageState {
         var limit: Int
-        /// Jobs whose stage entry is running. Counted as a set so a dropped job still
-        /// releases its slot through ``releaseStage``, never through the drop itself.
-        var activeKeys: Set<SharpnessResultKey> = []
+        /// Stage entries currently holding a slot. Counted by `(key, generation)` so a dropped job
+        /// draining its uncancellable read and a same-key replacement stay independently bounded.
+        var activeTokens: Set<StageToken> = []
         var startedCount: Int = 0
         var finishedCount: Int = 0
         var durations: [ContinuousClock.Duration] = []
-        var starts: [SharpnessResultKey: ContinuousClock.Instant] = [:]
+        var starts: [StageToken: ContinuousClock.Instant] = [:]
         var waiters: [Waiter] = []
 
-        var active: Int { activeKeys.count }
+        var active: Int { activeTokens.count }
     }
 
     private struct Waiter {
-        let key: SharpnessResultKey
+        let token: StageToken
         let sequence: Int
         let continuation: CheckedContinuation<Void, any Error>
+
+        var key: SharpnessResultKey { token.key }
     }
 
     /// One photo's unit of work. While queued this is only identifiers; the analysis task
@@ -689,7 +699,11 @@ public actor RegionSharpnessScheduler {
     /// Per-stage queue/active counts and recent entry durations (#216).
     public func snapshot() -> SharpnessSchedulerSnapshot {
         var running = Set<SharpnessResultKey>()
-        for stage in stages.values { running.formUnion(stage.activeKeys) }
+        for stage in stages.values {
+            for token in stage.activeTokens where isCurrent(token) {
+                running.insert(token.key)
+            }
+        }
         var queued: [SharpnessWorkPriority: Int] = [:]
         for (key, job) in jobs where !running.contains(key) {
             queued[job.priority, default: 0] += 1
@@ -707,14 +721,19 @@ public actor RegionSharpnessScheduler {
 
     // MARK: - Stage admission (the analyzer's gate)
 
+    private func isCurrent(_ token: StageToken) -> Bool {
+        jobs[token.key] != nil && (generations[token.key] ?? 0) == token.generation
+    }
+
     /// Requests one stage slot for one job. Suspends while the scheduler is paused, the
     /// budget is full, or a higher-priority photo is waiting; throws when the job was
     /// cancelled, invalidated or closed while it waited.
     func requestStage(
-        _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey
+        _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey, generation: Int
     ) async throws {
+        let token = StageToken(key: key, generation: generation)
         var clearedResuming = false
-        while paused, !closed, jobs[key] != nil {
+        while paused, !closed, isCurrent(token) {
             try Task.checkCancellation()
             // Parked under the job's key, so invalidate/drop can resume (and thereby cancel)
             // this park without waiting for resume (#216).
@@ -734,11 +753,11 @@ public actor RegionSharpnessScheduler {
             }
         }
         try Task.checkCancellation()
-        guard !closed, jobs[key] != nil else { throw CancellationError() }
+        guard !closed, isCurrent(token) else { throw CancellationError() }
         guard var state = stages[stage] else { throw CancellationError() }
         let blockedByResuming = hasHigherPriorityResumingKey(than: key)
         let blockedByWaiter = hasHigherPriorityOrEqualWaiter(in: state.waiters, than: key)
-        guard state.activeKeys.count < state.limit, !blockedByResuming, !blockedByWaiter else {
+        guard state.activeTokens.count < state.limit, !blockedByResuming, !blockedByWaiter else {
             waiterSequence += 1
             let sequence = waiterSequence
             if clearedResuming, !paused, !closed, resumingKeys.isEmpty {
@@ -746,13 +765,13 @@ public actor RegionSharpnessScheduler {
             }
             try await withTaskCancellationHandler {
                 try await self.park(
-                    stage, of: key, sequence: sequence)
+                    stage, of: token, sequence: sequence)
             } onCancel: {
                 Task { await self.refuseStage(stage, of: key, sequence: sequence) }
             }
             return
         }
-        admit(stage, key: key, into: &state)
+        admit(stage, token: token, into: &state)
         stages[stage] = state
     }
 
@@ -779,7 +798,7 @@ public actor RegionSharpnessScheduler {
     ) -> Bool {
         let target = jobRank(for: key)
         return waiters.contains { waiter in
-            jobs[waiter.key] != nil
+            isCurrent(waiter.token)
                 && (waiter.key == key || !outranks(target, jobRank(for: waiter.key)))
         }
     }
@@ -792,12 +811,12 @@ public actor RegionSharpnessScheduler {
 
     /// Parks one job's stage request in the stage's queue until a slot admits it.
     private func park(
-        _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey, sequence: Int
+        _ stage: SharpnessAnalysisStage, of token: StageToken, sequence: Int
     ) async throws {
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, any Error>) in
             stages[stage]?.waiters.append(
-                Waiter(key: key, sequence: sequence, continuation: continuation))
+                Waiter(token: token, sequence: sequence, continuation: continuation))
         }
     }
 
@@ -815,10 +834,13 @@ public actor RegionSharpnessScheduler {
     }
 
     /// Releases one stage slot and admits the best waiting photo.
-    func releaseStage(_ stage: SharpnessAnalysisStage, of key: SharpnessResultKey) async {
-        guard var state = stages[stage], state.activeKeys.remove(key) != nil else { return }
+    func releaseStage(
+        _ stage: SharpnessAnalysisStage, of key: SharpnessResultKey, generation: Int
+    ) async {
+        let token = StageToken(key: key, generation: generation)
+        guard var state = stages[stage], state.activeTokens.remove(token) != nil else { return }
         state.finishedCount += 1
-        if let start = state.starts.removeValue(forKey: key) {
+        if let start = state.starts.removeValue(forKey: token) {
             state.durations.append(start.duration(to: .now))
             if state.durations.count > Self.recordedDurations {
                 state.durations.removeFirst(state.durations.count - Self.recordedDurations)
@@ -832,17 +854,17 @@ public actor RegionSharpnessScheduler {
     /// Admits waiting work into one stage's free slots, best photo first.
     private func drain(_ stage: SharpnessAnalysisStage) {
         guard !paused, !closed else { return }
-        while var state = stages[stage], state.activeKeys.count < state.limit,
+        while var state = stages[stage], state.activeTokens.count < state.limit,
             let index = bestWaiterIndex(in: state.waiters)
         {
             let waiter = state.waiters.remove(at: index)
-            guard jobs[waiter.key] != nil else {
+            guard isCurrent(waiter.token) else {
                 // The job was dropped while its stage entry waited; it never runs.
                 stages[stage] = state
                 waiter.continuation.resume(throwing: CancellationError())
                 continue
             }
-            admit(stage, key: waiter.key, into: &state)
+            admit(stage, token: waiter.token, into: &state)
             stages[stage] = state
             waiter.continuation.resume()
         }
@@ -867,11 +889,11 @@ public actor RegionSharpnessScheduler {
     }
 
     private func admit(
-        _ stage: SharpnessAnalysisStage, key: SharpnessResultKey, into state: inout StageState
+        _ stage: SharpnessAnalysisStage, token: StageToken, into state: inout StageState
     ) {
-        state.activeKeys.insert(key)
+        state.activeTokens.insert(token)
         state.startedCount += 1
-        state.starts[key] = .now
+        state.starts[token] = .now
     }
 
     // MARK: - Job execution
@@ -901,7 +923,7 @@ public actor RegionSharpnessScheduler {
         let analyzer = baseAnalyzer
         let request = job.request
         let generation = generations[key] ?? 0
-        let gate = SchedulerStageGate(key: key, scheduler: self)
+        let gate = SchedulerStageGate(key: key, generation: generation, scheduler: self)
         let owner = self
         let results = results
         // Background-only jobs record AF as well: a later interactive joiner may already
@@ -1056,18 +1078,19 @@ public actor RegionSharpnessScheduler {
     }
 }
 
-/// The per-job ``RegionSharpnessStageGate``: a token carrying the job's key into the
-/// scheduler's stage admission.
+/// The per-job ``RegionSharpnessStageGate``: a token carrying the job's key and generation
+/// into the scheduler's stage admission.
 private struct SchedulerStageGate: RegionSharpnessStageGate {
     let key: SharpnessResultKey
+    let generation: Int
     let scheduler: RegionSharpnessScheduler
 
     func enter(_ stage: SharpnessAnalysisStage) async throws {
-        try await scheduler.requestStage(stage, of: key)
+        try await scheduler.requestStage(stage, of: key, generation: generation)
     }
 
     func exit(_ stage: SharpnessAnalysisStage) async {
-        await scheduler.releaseStage(stage, of: key)
+        await scheduler.releaseStage(stage, of: key, generation: generation)
     }
 }
 

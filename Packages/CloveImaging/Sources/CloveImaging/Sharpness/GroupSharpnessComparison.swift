@@ -318,7 +318,14 @@ public struct GroupSharpnessComparison<PhotoID: Hashable & Sendable>: Equatable,
     }
 
     private static func positionPrecedes(_ lhs: NormalizedRegion, _ rhs: NormalizedRegion) -> Bool {
-        if lhs.centerX != rhs.centerX { return lhs.centerX > rhs.centerX }
-        return lhs.centerY > rhs.centerY
+        if coordinateLoses(lhs.centerX, to: rhs.centerX) { return true }
+        if coordinateLoses(rhs.centerX, to: lhs.centerX) { return false }
+        return coordinateLoses(lhs.centerY, to: rhs.centerY)
+    }
+
+    private static func coordinateLoses(_ lhs: Double, to rhs: Double) -> Bool {
+        if lhs.isNaN != rhs.isNaN { return lhs.isNaN }
+        if lhs.isNaN { return false }
+        return lhs > rhs
     }
 }
