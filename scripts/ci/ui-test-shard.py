@@ -115,6 +115,22 @@ def tokenize_swift(source: str) -> list[tuple[str, str]]:
                 if entered:
                     interp_stack.append((hashes, multiline, 1))
                 continue
+            if j < n and source[j] == "/":
+                hashes = j - i
+                closing = "/" + ("#" * hashes)
+                k = j + 1
+                multiline = k < n and source[k] in ("\n", "\r")
+                while k < n:
+                    if not multiline and source[k] == "\n":
+                        k += 1
+                        break
+                    if source.startswith(closing, k):
+                        k += len(closing)
+                        break
+                    k += 1
+                tokens.append(("REGEX", ""))
+                i = k
+                continue
 
             directive_end = i + 1
             while directive_end < n and (

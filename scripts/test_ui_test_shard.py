@@ -127,6 +127,35 @@ class UiTestShardTests(unittest.TestCase):
             [("FlowTests", "testOne"), ("FlowTests", "testTwo")],
         )
 
+    def test_extended_regex_literals_do_not_corrupt_brace_depth(self):
+        self.write_swift(
+            "RegexFlowTests.swift",
+            """
+            import XCTest
+            final class RegexFlowTests: XCTestCase {
+                func testWithRegexBraces() {
+                    let single = #/[}]/#
+                    let double = ##/[}/#]/##
+                    let multi = #/
+                        [}] # comment
+                        [a-z]+
+                    /#
+                    _ = (single, double, multi)
+                }
+
+                func testAfterRegex() {}
+            }
+            """,
+        )
+        discovered = SHARD.discover_ui_tests(self.tests_dir, set())
+        self.assertEqual(
+            discovered,
+            [
+                ("RegexFlowTests", "testAfterRegex"),
+                ("RegexFlowTests", "testWithRegexBraces"),
+            ],
+        )
+
     def test_shards_partition_real_clove_ui_tests_with_no_duplicates_or_omissions(self):
         real_dir = ROOT / "CloveUITests"
         all_tests = SHARD.discover_ui_tests(real_dir, {"CloveSmokeTests"})

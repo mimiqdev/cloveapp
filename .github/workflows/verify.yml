@@ -42,6 +42,8 @@ jobs:
     name: Python script tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      main_sha: ${{ steps.merge.outputs.main_sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,7 +51,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Merge main
-        run: scripts/ci/merge-main.sh
+        id: merge
+        run: |
+          scripts/ci/merge-main.sh
+          echo "main_sha=$(git rev-parse origin/main)" >>"$GITHUB_OUTPUT"
       # Logic-only script tests do not need Xcode or a simulator.
       - name: Fixture tooling tests
         run: /usr/bin/python3 scripts/test_fixtures.py
@@ -151,6 +156,7 @@ jobs:
 
   ui-flows:
     name: UI flow tests (${{ matrix.shard }}/4)
+    needs: [scripts]
     if: github.event_name != 'pull_request'
     runs-on: xcode-27
     timeout-minutes: 55
@@ -161,6 +167,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       CLOVE_SIM_TAG: ci-${{ github.run_id }}-shard-${{ matrix.shard }}
+      MAIN_SHA: ${{ needs.scripts.outputs.main_sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -181,10 +188,17 @@ jobs:
         run: mise run build-tests 2>&1 | tee .build/ci-logs/build-tests.log
       - name: UI flow tests shard
         run: |
+          shard_output=$(/usr/bin/python3 scripts/ci/ui-test-shard.py --shard "${{ matrix.shard }}" --total 4)
           shard_args=()
           while IFS= read -r arg; do
-            shard_args+=("$arg")
-          done < <(/usr/bin/python3 scripts/ci/ui-test-shard.py --shard "${{ matrix.shard }}" --total 4)
+            if [ -n "$arg" ]; then
+              shard_args+=("$arg")
+            fi
+          done <<<"$shard_output"
+          if [ "${#shard_args[@]}" -eq 0 ]; then
+            echo "error: shard ${{ matrix.shard }}/4 resolved zero test selectors" >&2
+            exit 1
+          fi
           printf 'Shard %s/4 targets (%s):\n' "${{ matrix.shard }}" "${#shard_args[@]}"
           printf '  %s\n' "${shard_args[@]}"
           scripts/smoke.sh flows "${shard_args[@]}" 2>&1 | tee ".build/ci-logs/ui-flows-shard-${{ matrix.shard }}.log"

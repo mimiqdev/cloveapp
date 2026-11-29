@@ -4,7 +4,7 @@
 # Usage: scripts/smoke.sh [smoke|flows|all] [xcodebuild arguments]
 #   smoke (default)  the app unit tests (CloveTests) and the one smoke UI test (CloveSmokeTests)
 #   flows            the long UI flow tests (CloveFlowTests)
-#   all              all of the above on one simulator, for verify and CI: a new
+#   all              all of the above on one simulator, for local verify: a new
 #                    simulator's first boot costs minutes, so it is paid once
 #
 # It runs `xcodebuild test-without-building` against the build that
