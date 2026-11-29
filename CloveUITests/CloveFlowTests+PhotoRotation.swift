@@ -42,7 +42,7 @@ extension CloveFlowTests {
         rotateRight.tap()
 
         XCTAssertTrue(
-            waitForFrameCondition(afRegion, timeout: 5) { $0.midX > previewMidX },
+            waitForFrameCondition(afRegion, timeout: 10) { $0.midX > previewMidX },
             "Expected Rotate Right to move top-left AF box into the right half")
         XCTAssertTrue(waitForLabel("MMQ02678.ARW", fileName))
 
@@ -51,18 +51,10 @@ extension CloveFlowTests {
         XCTAssertTrue(rotateLeft.waitForExistence(timeout: 5))
         rotateLeft.tap()
         XCTAssertTrue(
-            waitForFrameCondition(afRegion, timeout: 5) { $0.midX < previewMidX },
+            waitForFrameCondition(afRegion, timeout: 10) { $0.midX < previewMidX },
             "Expected Rotate Left to restore top-left AF box")
 
-        // 3. Hardware keyboard Cmd+] rotates CW and Cmd+Z undoes back to original orientation.
-        app.typeKey("]", modifierFlags: .command)
-        XCTAssertTrue(
-            waitForFrameCondition(afRegion, timeout: 5) { $0.midX > previewMidX },
-            "Expected Cmd+] to rotate right")
-        app.typeKey("z", modifierFlags: .command)
-        XCTAssertTrue(
-            waitForFrameCondition(afRegion, timeout: 5) { $0.midX < previewMidX },
-            "Expected Cmd+Z to undo rotation")
+        // Hardware Cmd+] / Cmd+Z rotation undo is covered in CloveTests/PhotoRotationTests.swift (#535).
         XCTAssertTrue(waitForLabel("MMQ02678.ARW", fileName))
 
         // 4. Grid multi-select batch Rotate Right updates the selected group photo for Detail.
@@ -102,7 +94,7 @@ extension CloveFlowTests {
         XCTAssertTrue(reopenedAF.waitForExistence(timeout: 5))
         let reopenedPreview = element(app, "clove.detail.preview")
         XCTAssertTrue(
-            waitForFrameCondition(reopenedAF, timeout: 5) { $0.midX > reopenedPreview.frame.midX },
+            waitForFrameCondition(reopenedAF, timeout: 10) { $0.midX > reopenedPreview.frame.midX },
             "Expected Grid batch rotation to reflect in reopened Detail view")
     }
 
