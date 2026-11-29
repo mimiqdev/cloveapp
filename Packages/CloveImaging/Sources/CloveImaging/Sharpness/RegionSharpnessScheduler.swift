@@ -301,7 +301,8 @@ public actor RegionSharpnessScheduler {
                 return (request, resultsStore.diskAnalysis(for: key))
             }
         }
-        guard !closed, !Task.isCancelled, modeCancellationEpoch[mode, default: 0] == cancelEpoch else {
+        guard !closed, !Task.isCancelled, modeCancellationEpoch[mode, default: 0] == cancelEpoch
+        else {
             return
         }
         for (request, diskAnalysis) in loaded {
