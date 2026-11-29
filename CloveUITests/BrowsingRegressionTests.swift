@@ -109,50 +109,39 @@ extension CloveFlowTests {
             "clove.settings.appearance.mode.system", in: app, scrollsUp: false)
         XCTAssertTrue(systemRow.isSelected)
 
-        let lightSystemShot = XCUIScreen.main.screenshot().pngRepresentation
+        // Headless iOS 27.x simulators ignore runtime `XCUIDevice.shared.appearance = .dark`; live
+        // System-mode transitions are covered by `SettingsAdaptiveTests.rootViewTracksSceneAppearanceChangesWithNordAndSystemMode`.
+        let systemLightLuminance = try XCTUnwrap(
+            Self.averageLuminance(of: systemRow.screenshot().image))
+        XCTAssertGreaterThan(
+            systemLightLuminance, 0.5,
+            "System + Nord did not render light under Light device appearance")
+        XCTAssertTrue(systemRow.isSelected)
+        XCTAssertTrue(nord.isSelected)
 
-        XCUIDevice.shared.appearance = .dark
-        var updated = wait(
-            NSPredicate { _, _ in
-                XCUIScreen.main.screenshot().pngRepresentation != lightSystemShot
-            },
-            systemRow,
-            timeout: 2)
-        if !updated {
-            // iOS 27 Simulator delivers XCUIDevice appearance changes to foreground apps on
-            // background/foreground reactivation rather than live in place.
-            XCUIDevice.shared.press(.home)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-            app.activate()
-            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
-            XCTAssertTrue(systemRow.waitForExistence(timeout: 5))
-            updated = wait(
+        // Explicit Light and Dark modes render the chosen Nord palette and keep Nord selected.
+        setAppearanceMode(in: app, to: "Light")
+        XCTAssertTrue(
+            wait(
                 NSPredicate { _, _ in
-                    systemRow.isHittable
-                        && XCUIScreen.main.screenshot().pngRepresentation != lightSystemShot
+                    (Self.averageLuminance(of: systemRow.screenshot().image) ?? 0.0) > 0.5
                 },
                 systemRow,
-                timeout: 10)
-        }
-        XCTAssertTrue(
-            updated, "System + Nord did not update UI when device switched from Light to Dark")
-        XCTAssertTrue(systemRow.isSelected)
-        XCTAssertTrue(nord.isSelected, "System appearance change fell back away from Nord")
-
-        // Explicit Light ignores dark system appearance; explicit Dark stays dark even on light system.
-        setAppearanceMode(in: app, to: "Light")
-        XCTAssertTrue(nord.isSelected)
-        let forcedLightOnDarkSystem = XCUIScreen.main.screenshot().pngRepresentation
-        XCUIDevice.shared.appearance = .light
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                timeout: 5),
+            "Explicit Light + Nord did not render light")
         XCTAssertTrue(element(in: app, "clove.settings.appearance.mode.light").isSelected)
         XCTAssertTrue(nord.isSelected)
 
         setAppearanceMode(in: app, to: "Dark")
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(
+            wait(
+                NSPredicate { _, _ in
+                    (Self.averageLuminance(of: systemRow.screenshot().image) ?? 1.0) < 0.5
+                },
+                systemRow,
+                timeout: 5),
+            "Explicit Dark + Nord did not render dark")
         XCTAssertTrue(nord.isSelected)
-        let forcedDarkOnLightSystem = XCUIScreen.main.screenshot().pngRepresentation
-        XCTAssertNotEqual(forcedLightOnDarkSystem, forcedDarkOnLightSystem)
 
         // Navigate back to compact Settings home if needed and Reset to defaults.
         let backToSettings = app.navigationBars.buttons["Settings"]
@@ -204,6 +193,36 @@ extension CloveFlowTests {
         if defaultFamily.exists, !defaultFamily.isSelected {
             defaultFamily.tap()
         }
+    }
+
+    /// Computes average relative sRGB luminance (`0.0` black to `1.0` white) for an element snapshot.
+    @MainActor
+    private static func averageLuminance(of image: UIImage) -> Double? {
+        guard let cgImage = image.cgImage,
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return nil }
+        let sampleSide = 16
+        var pixels = [UInt8](repeating: 0, count: sampleSide * sampleSide * 4)
+        guard
+            let context = CGContext(
+                data: &pixels,
+                width: sampleSide,
+                height: sampleSide,
+                bitsPerComponent: 8,
+                bytesPerRow: sampleSide * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSide, height: sampleSide))
+        var total = 0.0
+        for offset in stride(from: 0, to: pixels.count, by: 4) {
+            let red = Double(pixels[offset]) / 255.0
+            let green = Double(pixels[offset + 1]) / 255.0
+            let blue = Double(pixels[offset + 2]) / 255.0
+            total += 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        }
+        return total / Double(sampleSide * sampleSide)
     }
 
     /// Selects one of the appearance mode rows (`Light`, `Dark`, or `System`).

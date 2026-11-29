@@ -820,10 +820,10 @@ struct TapPickerTests {
             browsing.openPhoto(target.id)
 
             try await waitFor("compact detail capsule mounted") {
-                box.frames["clove.detail.capsule"] != nil
+                guard let capsule = box.frames["clove.detail.capsule"] else { return false }
+                return capsule.midY > window.frame.height * 0.75
             }
 
-            let capsuleFrame = try #require(box.frames["clove.detail.capsule"])
             for (buttonID, pickerID) in [
                 ("clove.detail.capsule.rating", "clove.detail.capsule.stars"),
                 ("clove.detail.capsule.label", "clove.detail.labels"),
@@ -832,6 +832,7 @@ struct TapPickerTests {
                 try await waitFor("compact detail picker \(pickerID) visible") {
                     box.frames[pickerID] != nil
                 }
+                let capsuleFrame = try #require(box.frames["clove.detail.capsule"])
                 let pickerFrame = try #require(box.frames[pickerID])
                 let detailSafeWidth = host.view.safeAreaLayoutGuide.layoutFrame.width - 24
                 if detailSafeWidth >= 288 {
@@ -846,6 +847,7 @@ struct TapPickerTests {
                 try await waitFor("compact detail picker \(pickerID) dismissed") {
                     box.frames[pickerID] == nil
                 }
+                try await Task.sleep(for: .milliseconds(50))
             }
         }
 
@@ -921,6 +923,7 @@ struct TapPickerTests {
                 try await waitFor("batch picker \(pickerID) dismissed") {
                     box.frames[pickerID] == nil
                 }
+                try await Task.sleep(for: .milliseconds(50))
             }
         }
     }
