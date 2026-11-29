@@ -14,11 +14,9 @@ extension XCUIApplication {
 
     func openSampleFolder() {
         clove("entry.openFolder").tapWhenReady()
-        // Entry may resume Detail. Wait for either destination before inspecting its chrome.
-        let detail = clove("detail")
-        let grid = clove("grid")
-        expectUI("Open folder reaches Grid or Detail") { grid.exists || detail.exists }
-        if detail.exists { clove("nav.back").tapWhenReady() }
+        // The sample recent has a last-viewed photo. Resume crosses Grid before opening Detail.
+        clove("detail").expectVisible()
+        clove("nav.back").tapWhenReady()
         clove("grid.more").expectVisible()
     }
 
