@@ -1,0 +1,945 @@
+import CloveCore
+import CoreGraphics
+import Foundation
+import ImageIO
+import SwiftUI
+import Testing
+import UIKit
+
+@testable import Clove
+@testable import CloveImaging
+
+@Suite(.serialized)
+@MainActor
+struct GroupSharpnessBadgeAndSchedulingTests {
+    // MARK: - Badge Geometry, Rendering & Theme Tokens
+
+    @Test func badgeSizingMatchesStandardAndCompactTileMetrics() {
+        #expect(GroupSharpnessBadge.Size.standard.backingDimension == 16)
+        #expect(GroupSharpnessBadge.Size.standard.glyphDimension == 12)
+        #expect(GroupSharpnessBadge.Size.standard.cornerRadius == 4)
+        #expect(GroupSharpnessBadge.Size.standard.inset == 3)
+
+        #expect(GroupSharpnessBadge.Size.compact.backingDimension == 14)
+        #expect(GroupSharpnessBadge.Size.compact.glyphDimension == 10.5)
+        #expect(GroupSharpnessBadge.Size.compact.cornerRadius == 3.5)
+        #expect(GroupSharpnessBadge.Size.compact.inset == 2)
+
+        #expect(DetailFilmstrip.Metrics.standard.groupSharpnessBadgeSize == .standard)
+        #expect(DetailFilmstrip.Metrics.compact.groupSharpnessBadgeSize == .compact)
+    }
+
+    @Test func badgeDrawsVectorGeometryAndAdaptiveSemanticTintsAcrossThemes() throws {
+        for theme in [CloveTheme.light, CloveTheme.dark, CloveTheme.nord, CloveTheme.gruvboxLight] {
+            let expectedGreen: RGBA =
+                switch theme.appearance {
+                case .dark: RGBA(r: 0x34, g: 0xD3, b: 0x99, a: 255)
+                case .light: RGBA(r: 0x16, g: 0x80, b: 0x3C, a: 255)
+                }
+
+            let bestPixels = try renderedBadgePixels(advisory: .best, theme: theme)
+            // Center of 16×16 pt at 2× scale (32×32 px) is (16, 16) inside solid dot.
+            let centerBest = bestPixels.pixel(x: 16, y: 16)
+            #expect(centerBest.a == 255)
+            #expect(
+                abs(Int(centerBest.g) - Int(expectedGreen.g)) <= 20,
+                "Expected adaptive green center dot on \(theme.id): got \(centerBest)"
+            )
+            #expect(
+                abs(Int(centerBest.r) - Int(expectedGreen.r)) <= 20,
+                "Expected adaptive green center dot on \(theme.id): got \(centerBest)"
+            )
+
+            // Soft badge draws neutral offset lines and bracket without solid center dot or green tint.
+            let softPixels = try renderedBadgePixels(advisory: .soft, theme: theme)
+            let secondary = try renderedColour(theme.tokens[.secondaryText].color)
+            #expect(softPixels.hasPixelClose(to: secondary, tolerance: 35))
+            // No vivid green dot on center for .soft.
+            let centerSoft = softPixels.pixel(x: 16, y: 16)
+            #expect(Int(centerSoft.g) - Int(centerSoft.r) < 15)
+
+            // Neutral badge renders nothing over an explicit solid canvas and reports hidden state.
+            #expect(!GroupSharpnessBadge.showsBadge(for: .neutral))
+            let neutralView = ZStack {
+                Color.black
+                GroupSharpnessBadge(advisory: .neutral, size: .standard)
+            }
+            .frame(width: 16, height: 16)
+            .environment(\.cloveTheme, theme)
+            let neutralRenderer = ImageRenderer(content: neutralView)
+            neutralRenderer.scale = 2
+            let neutralImage = try #require(neutralRenderer.cgImage)
+            let neutralPixels = try rgbaPixels(from: neutralImage)
+            #expect(!neutralPixels.hasNonBlackInk())
+        }
+    }
+
+    @Test func detailPhotoFrameHidesBadgeWhenNeutralOrRejectedAndCoexistsWithStars() throws {
+        let folder = FolderIdentity(rawValue: "badge-frame-test")
+        let photoID = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "mmq0001")
+        let thumb = Self.makePatternImage(width: 64, height: 64, kind: .uniformGray)
+        let thumbnails = StaticFrameThumbnails(image: thumb)
+
+        let ratedMarks = PhotoMarks(
+            rating: try #require(Rating(rawValue: 4)),
+            label: .clear)
+        let rejectedMarks = PhotoMarks(rating: .rejected, label: .clear)
+
+        let ratedPhoto = GridPhoto(
+            id: photoID, fileName: "MMQ0001.ARW", time: .unavailable, marks: ratedMarks)
+        let rejectedPhoto = GridPhoto(
+            id: photoID, fileName: "MMQ0001.ARW", time: .unavailable, marks: rejectedMarks)
+
+        let bestFramePixels = try renderedFramePixels(
+            photo: ratedPhoto, advisory: .best, size: .standard, thumbnails: thumbnails,
+            theme: .dark)
+        let neutralFramePixels = try renderedFramePixels(
+            photo: ratedPhoto, advisory: .neutral, size: .standard, thumbnails: thumbnails,
+            theme: .dark)
+        let rejectedFramePixels = try renderedFramePixels(
+            photo: rejectedPhoto, advisory: .best, size: .standard, thumbnails: thumbnails,
+            theme: .dark)
+
+        let darkGreen = RGBA(r: 0x34, g: 0xD3, b: 0x99, a: 255)
+        // Top-leading 20×20 pt corner region (40×40 px at 2×) has badge ink for .best on rated photo.
+        #expect(
+            bestFramePixels.hasPixelClose(
+                to: darkGreen, in: CGRect(x: 0, y: 0, width: 42, height: 42), tolerance: 45))
+        // .neutral and rejected omit badge ink from top-leading corner.
+        #expect(
+            !neutralFramePixels.hasPixelClose(
+                to: darkGreen, in: CGRect(x: 0, y: 0, width: 42, height: 42), tolerance: 45))
+        #expect(
+            !rejectedFramePixels.hasPixelClose(
+                to: darkGreen, in: CGRect(x: 0, y: 0, width: 42, height: 42), tolerance: 45))
+
+        // Compact 48×48 tile renders badge neatly in top-leading corner (14×14 pt + 2 pt inset).
+        let compactPixels = try renderedFramePixels(
+            photo: ratedPhoto, advisory: .best, size: .compact, side: 48, height: 48,
+            thumbnails: thumbnails, theme: .dark)
+        #expect(
+            compactPixels.hasPixelClose(
+                to: darkGreen, in: CGRect(x: 0, y: 0, width: 36, height: 36), tolerance: 45))
+    }
+
+    @Test func timelineFilmstripIgnoresGroupSharpnessAdvisoriesWhileGroupFocusDrawsThem()
+        async throws
+    {
+        let folder = FolderIdentity(rawValue: "filmstrip-scope-test")
+        let p1 = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "mmq0001")
+        let p2 = PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: "mmq0002")
+        let photos = [
+            GridPhoto(id: p1, fileName: "MMQ0001.ARW", time: .unavailable),
+            GridPhoto(id: p2, fileName: "MMQ0002.ARW", time: .unavailable),
+        ]
+        let groupID = GroupID(rawValue: "burst-1")
+        let groups = [BrowsingGroup(id: groupID, members: [p1, p2])]
+        let timeline = DetailTimeline(photos: photos, groups: groups, groupsEnabled: true)
+        let activeGroup = try #require(timeline.activeGroup(with: groupID))
+        let thumbnails = StaticFrameThumbnails(
+            image: Self.makePatternImage(width: 64, height: 64, kind: .uniformGray))
+        let advisories: [PhotoIdentity: GroupSharpnessAdvisory] = [p1: .best, p2: .soft]
+        let darkGreen = RGBA(r: 0x34, g: 0xD3, b: 0x99, a: 255)
+
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 140)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func captureFilmstrip(expandedGroup: ActiveBrowsingGroup?) async throws -> LocalPixelBuffer
+        {
+            let strip = DetailFilmstrip(
+                timeline: timeline,
+                expandedGroup: expandedGroup,
+                current: p1,
+                thumbnails: thumbnails,
+                groupSharpnessAdvisories: advisories,
+                openPhoto: { _ in },
+                selectGroupPhoto: { _ in },
+                expandGroup: { _ in },
+                collapseGroup: {}
+            )
+            .frame(width: 390, height: DetailFilmstrip.Metrics.standard.bandHeight)
+            .background(Color.black)
+            .ignoresSafeArea()
+            .environment(\.cloveTheme, .dark)
+            .environment(\.cloveReduceMotionOverride, true)
+
+            let host = UIHostingController(rootView: strip)
+            host.safeAreaRegions = []
+            host.view.backgroundColor = .black
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(150))
+            let region = CGRect(
+                x: 0,
+                y: (window.bounds.height - DetailFilmstrip.Metrics.standard.bandHeight) / 2.0,
+                width: 390,
+                height: DetailFilmstrip.Metrics.standard.bandHeight
+            )
+            return try captureWindowRegion(region, in: window, scale: 2)
+        }
+
+        let timelinePixels = try await captureFilmstrip(expandedGroup: nil)
+        #expect(!timelinePixels.hasPixelClose(to: darkGreen, tolerance: 45))
+
+        let groupPixels = try await captureFilmstrip(expandedGroup: activeGroup)
+        #expect(groupPixels.hasPixelClose(to: darkGreen, tolerance: 45))
+    }
+
+    // MARK: - Accessibility & Localization
+
+    @Test func localizedStringsAndAccessibilityValuesFormatAcrossLanguages() throws {
+        #expect(
+            AppLocalization.string("Sharper in group", language: .english) == "Sharper in group")
+        #expect(
+            AppLocalization.string("Sharper in group", language: .simplifiedChinese) == "组内较清晰")
+        #expect(
+            AppLocalization.string("Sharper in group", language: .traditionalChinese) == "組內較清晰")
+
+        #expect(
+            AppLocalization.string("Softer in group", language: .english) == "Softer in group")
+        #expect(
+            AppLocalization.string("Softer in group", language: .simplifiedChinese) == "组内较模糊")
+        #expect(
+            AppLocalization.string("Softer in group", language: .traditionalChinese) == "組內較模糊")
+
+        let unmarked = PhotoMarks()
+        let marked = PhotoMarks(
+            rating: try #require(Rating(rawValue: 3)),
+            label: ColourLabel(colour: .red))
+        let rejected = PhotoMarks(rating: .rejected, label: .clear)
+
+        #expect(
+            DetailPhotoFrame.accessibilityValue(
+                for: unmarked, advisory: .best, language: .english)
+                == "Unmarked · Sharper in group")
+        #expect(
+            DetailPhotoFrame.accessibilityValue(
+                for: unmarked, advisory: .soft, language: .english)
+                == "Unmarked · Softer in group")
+        #expect(
+            DetailPhotoFrame.accessibilityValue(
+                for: unmarked, advisory: .neutral, language: .english)
+                == "Unmarked")
+        #expect(
+            DetailPhotoFrame.accessibilityValue(
+                for: marked, advisory: .best, language: .english)
+                == "3 stars · Red · Sharper in group")
+        #expect(
+            DetailPhotoFrame.accessibilityValue(
+                for: rejected, advisory: .best, language: .english)
+                == "Rejected")
+        #expect(
+            DetailPhotoFrame.accessibilityValue(
+                for: rejected, advisory: .soft, language: .english)
+                == "Rejected")
+        #expect(
+            DetailPhotoFrame.accessibilityValue(
+                for: unmarked, advisory: .best, language: .simplifiedChinese)
+                == "未标记 · 组内较清晰")
+        #expect(
+            DetailPhotoFrame.accessibilityValue(
+                for: unmarked, advisory: .soft, language: .traditionalChinese)
+                == "未標記 · 組內較模糊")
+    }
+
+    // MARK: - Group Sharpness Coordinator & Scheduler Integration
+
+    @Test func coordinatorPromotesGroupScoresBestAndSoftAndClearsOnSwitchCollapseOrInvalidation()
+        async throws
+    {
+        let fixture = try SharpnessGroupFixture()
+        defer { fixture.remove() }
+
+        let sharp = try fixture.photo("sharp.jpg", kind: .highContrastStripes)
+        let mid = try fixture.photo("mid.jpg", kind: .mildContrast)
+        let soft = try fixture.photo("soft.jpg", kind: .uniformGray)
+        let sharpURL = sharp.primary.url
+        let env = fixture.makeEnvironment(photos: [sharp, mid, soft])
+        defer { Task { await env.finish() } }
+
+        let coordinator = GroupSharpnessCoordinator()
+        let groupID = GroupID(rawValue: "burst-1")
+        let members = [sharp.id, mid.id, soft.id]
+
+        let expandedGroup = ActiveBrowsingGroup(
+            group: BrowsingGroup(id: groupID, members: members),
+            visibleMembers: members.map {
+                GridPhoto(id: $0, fileName: "\($0.stem).jpg", time: .unavailable)
+            },
+            representative: GridPhoto(id: sharp.id, fileName: "sharp.jpg", time: .unavailable)
+        )
+
+        await coordinator.sync(
+            source: env.source,
+            generation: 1,
+            groupID: groupID,
+            memberIDs: members,
+            current: sharp.id
+        )
+
+        try await eventually {
+            coordinator.advisories[sharp.id] == .best && coordinator.advisories[soft.id] == .soft
+        }
+        let activeAdvisories = coordinator.advisories(for: expandedGroup)
+        #expect(activeAdvisories[sharp.id] == .best)
+        #expect(activeAdvisories[soft.id] == .soft)
+
+        // Switching to another group immediately rejects stale advisories for expandedGroup.
+        let otherGroupID = GroupID(rawValue: "burst-2")
+        let otherGroup = ActiveBrowsingGroup(
+            group: BrowsingGroup(id: otherGroupID, members: [mid.id, soft.id]),
+            visibleMembers: [mid.id, soft.id].map {
+                GridPhoto(id: $0, fileName: "\($0.stem).jpg", time: .unavailable)
+            },
+            representative: GridPhoto(id: mid.id, fileName: "mid.jpg", time: .unavailable)
+        )
+        #expect(coordinator.advisories(for: otherGroup).isEmpty)
+
+        // Invalidation clears stale advisories immediately and recovers via bounded re-scheduling.
+        await env.scheduler.pause()
+        await env.scheduler.invalidate(sources: [sharpURL])
+        try await eventually { coordinator.advisories.isEmpty }
+        #expect(coordinator.advisories(for: expandedGroup).isEmpty)
+
+        await env.scheduler.resume()
+        try await eventually {
+            coordinator.advisories[sharp.id] == .best && coordinator.advisories[soft.id] == .soft
+        }
+
+        // Collapsing back to Timeline clears advisories and demotes .scored work to .folder.
+        await coordinator.sync(
+            source: env.source,
+            generation: 1,
+            groupID: nil,
+            memberIDs: [],
+            current: nil
+        )
+        #expect(coordinator.advisories.isEmpty)
+        #expect(coordinator.advisories(for: expandedGroup).isEmpty)
+    }
+
+    @Test func coordinatorRecoversFromTransientPipelineClosedCancellation() async throws {
+        let fixture = try SharpnessGroupFixture()
+        defer { fixture.remove() }
+
+        let sharp = try fixture.photo("sharp.jpg", kind: .highContrastStripes)
+        let soft = try fixture.photo("soft.jpg", kind: .uniformGray)
+        let singleton = try fixture.photo("other.jpg", kind: .uniformGray)
+        let softURL = soft.primary.url
+        let env = fixture.makeEnvironment(photos: [sharp, soft, singleton], heldURLs: [softURL])
+        defer { Task { await env.finish() } }
+
+        let coordinator = GroupSharpnessCoordinator()
+        let groupID = GroupID(rawValue: "burst-cancel")
+
+        let syncTask = Task {
+            await coordinator.sync(
+                source: env.source,
+                generation: 1,
+                groupID: groupID,
+                memberIDs: [sharp.id, soft.id],
+                current: sharp.id
+            )
+        }
+        try await eventually {
+            await env.gate.startedURLs.contains(softURL)
+        }
+
+        // Cancel soft's in-flight pipeline analysis via prepare() on another photo.
+        await env.source.prepare(env.window(for: singleton))
+        // Unblock reader gate so the cancelled job settles (.closed) and bounded retry can run.
+        await env.gate.release(url: softURL)
+        await syncTask.value
+
+        try await eventually {
+            coordinator.advisories[sharp.id] == .best && coordinator.advisories[soft.id] == .soft
+        }
+    }
+
+    @Test func earlyAutofocusCallbackStaysIndependentWhileGroupScoringRuns() async throws {
+        let fixture = try SharpnessGroupFixture()
+        defer { fixture.remove() }
+
+        let sharp = try fixture.photo("sharp.jpg", kind: .highContrastStripes)
+        let soft = try fixture.photo("soft.jpg", kind: .uniformGray)
+        let faceGate = GroupFaceGate(holding: true)
+        let env = fixture.makeEnvironment(photos: [sharp, soft], faceGate: faceGate)
+        defer { Task { await env.finish() } }
+
+        let coordinator = GroupSharpnessCoordinator()
+        await coordinator.sync(
+            source: env.source,
+            generation: 1,
+            groupID: GroupID(rawValue: "burst-af"),
+            memberIDs: [sharp.id, soft.id],
+            current: sharp.id
+        )
+
+        let afDelivered = EarlyAutofocusRecorder()
+        let regionTask = Task {
+            await env.source.analyzeRegions(
+                for: sharp.id, group: [soft.id], nearby: []
+            ) { result in
+                afDelivered.record(result)
+            }
+        }
+        try await eventually { afDelivered.result != nil }
+        guard case .regions = afDelivered.result else {
+            Issue.record("Expected early autofocus regions before face/scoring released")
+            return
+        }
+
+        await faceGate.release()
+        _ = await regionTask.value
+        try await eventually {
+            coordinator.advisories[sharp.id] == .best && coordinator.advisories[soft.id] == .soft
+        }
+    }
+
+    // MARK: - FolderPreparationCoordinator Background Scheduling & Lifecycle
+
+    @Test
+    func folderCoordinatorSchedulesMultiPhotoGroupsSkippingSingletonsAndRespectsPauseAndClose()
+        async throws
+    {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folderURL = root.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let url1 = folderURL.appendingPathComponent("IMG_0001.jpg")
+        let url2 = folderURL.appendingPathComponent("IMG_0002.jpg")
+        let url3 = folderURL.appendingPathComponent("IMG_0003.jpg")
+        try Self.writePatternJPEG(to: url1, kind: .highContrastStripes)
+        try Self.writePatternJPEG(to: url2, kind: .uniformGray)
+        try Self.writePatternJPEG(to: url3, kind: .mildContrast)
+
+        let pipeline = DetailPipeline(cache: DetailCache(configuration: .deviceAware()))
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(
+                reader: DetailRegionSharpnessReading(details: pipeline)))
+        await scheduler.pause()
+
+        let access = FolderAccess(
+            store: RecentFolderStore(fileURL: root.appendingPathComponent("recents.json")))
+        guard case .opened(let opened) = await access.pick(folderURL) else {
+            Issue.record("Expected FolderAccess.pick to succeed")
+            return
+        }
+        let session = opened.session
+        let folderID = session.folder.id
+
+        let coordinator = FolderPreparationCoordinator(
+            folder: folderID,
+            folderName: "GroupPrep",
+            generation: 1,
+            session: session,
+            thumbnailCache: nil,
+            thumbnailPipeline: nil,
+            regionScheduler: scheduler,
+            publish: { _ in }
+        )
+
+        func makeScanned(_ url: URL) throws -> ScannedPhotoSet {
+            let set = try PhotoSet(folderID: folderID, relativeFolderPath: "", jpegURL: url)
+            let values = try url.resourceValues(forKeys: [
+                .fileSizeKey, .contentModificationDateKey,
+            ])
+            return ScannedPhotoSet(
+                photoSet: set,
+                sidecar: .absent,
+                imageFiles: [
+                    ScannedImageFile(
+                        file: set.primary,
+                        size: values.fileSize,
+                        modificationDate: values.contentModificationDate)
+                ])
+        }
+
+        let s1 = try makeScanned(url1)
+        let s2 = try makeScanned(url2)
+        let s3 = try makeScanned(url3)
+        let req1 = try #require(
+            FolderPreparationAccountant.makeRegionRequest(for: s1, folder: folderID))
+        let req2 = try #require(
+            FolderPreparationAccountant.makeRegionRequest(for: s2, folder: folderID))
+        let req3 = try #require(
+            FolderPreparationAccountant.makeRegionRequest(for: s3, folder: folderID))
+
+        coordinator.start()
+        coordinator.registerDiscovered([s1, s2, s3], generation: 1)
+
+        // While paused for memory pressure, group sharpness submission stays parked.
+        coordinator.setMemoryPressurePaused(true)
+        coordinator.submitSimilarGroups([[s3], [s1, s2]])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await scheduler.pausedAdmissionCount == 0)
+
+        // Resuming dispatches multi-photo groups at .folder priority while skipping singletons.
+        coordinator.setMemoryPressurePaused(false)
+        try await eventually {
+            await scheduler.pausedAdmissionCount == 2
+        }
+        #expect(await scheduler.snapshot().queuedByPriority[.current, default: 0] == 0)
+        #expect(await scheduler.snapshot().queuedByPriority[.group, default: 0] == 0)
+
+        await scheduler.resume()
+        try await eventually {
+            await scheduler.cachedAnalyses(for: [req1, req2], mode: .scored).count == 2
+        }
+        let singletonCached = await scheduler.cachedAnalyses(for: [req3], mode: .scored)
+        #expect(singletonCached.isEmpty)
+
+        await coordinator.close()
+        await scheduler.close()
+        await pipeline.close()
+        await session.end()
+    }
+
+    @Test func folderSessionWithSimilarGroupsEnabledCompletesPreparationAndDrainsCleanly()
+        async throws
+    {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folderURL = root.appendingPathComponent("folder-a")
+        let cacheRoot = root.appendingPathComponent("caches")
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Self.writePatternJPEG(
+            to: folderURL.appendingPathComponent("IMG_0001.jpg"), kind: .highContrastStripes,
+            timestamp: "2026:11:01 12:00:00")
+        try Self.writePatternJPEG(
+            to: folderURL.appendingPathComponent("IMG_0002.jpg"), kind: .highContrastStripes,
+            timestamp: "2026:11:01 12:00:00")
+        try Self.writePatternJPEG(
+            to: folderURL.appendingPathComponent("IMG_0003.jpg"), kind: .mildContrast,
+            timestamp: "2026:11:01 12:02:00")
+
+        let stores = FolderLibrarySession.Stores(
+            access: FolderAccess(
+                store: RecentFolderStore(fileURL: root.appendingPathComponent("recents.json"))),
+            writes: MarkWriteQueue(storeDirectory: root.appendingPathComponent("marks")),
+            groups: SimilarGroupsCache(directory: root.appendingPathComponent("groups")))
+        let library = FolderLibrarySession(
+            stores: Task { stores },
+            caches: Task.detached(priority: .userInitiated) {
+                await FolderLibrarySession.makeCaches(in: cacheRoot)
+            },
+            similarGroupsEnabled: { true })
+
+        let model = BrowsingModel(library: library)
+        await model.openPickedFolder(folderURL)
+
+        try await eventually(timeout: .seconds(25)) {
+            !model.isFolderOpening
+                && model.preparationStatus.phase == .complete
+                && model.preparationStatus.readyForBothCount == 3
+                && model.groups.count == 1
+        }
+        #expect(model.groups.first?.members.count == 2)
+        let detailPipeline = try #require(library.activeDetailPipeline)
+        #expect(await detailPipeline.nativeRAWRenderCount == 0)
+
+        await library.closeFolder()
+        await model.drainActions()
+    }
+
+    // MARK: - Local Test Helpers
+
+    private func renderedBadgePixels(
+        advisory: GroupSharpnessAdvisory,
+        size: GroupSharpnessBadge.Size = .standard,
+        theme: CloveTheme
+    ) throws -> LocalPixelBuffer {
+        let view = ZStack {
+            Color.clear
+            GroupSharpnessBadge(advisory: advisory, size: size)
+        }
+        .frame(width: size.backingDimension, height: size.backingDimension)
+        .environment(\.cloveTheme, theme)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        return try rgbaPixels(from: image)
+    }
+
+    private func renderedFramePixels(
+        photo: GridPhoto,
+        advisory: GroupSharpnessAdvisory?,
+        size: GroupSharpnessBadge.Size,
+        side: CGFloat = 54,
+        height: CGFloat? = 60,
+        thumbnails: any GridThumbnailSource,
+        theme: CloveTheme
+    ) throws -> LocalPixelBuffer {
+        let view = DetailPhotoFrame(
+            photo: photo,
+            isCurrent: false,
+            thumbnails: thumbnails,
+            side: side,
+            height: height,
+            showsMarks: true,
+            appliesRejectedDimming: true,
+            groupSharpnessAdvisory: advisory,
+            groupSharpnessBadgeSize: size
+        )
+        .frame(width: side, height: height ?? side)
+        .environment(\.cloveTheme, theme)
+        .environment(\.cloveReduceMotionOverride, true)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        return try rgbaPixels(from: image)
+    }
+
+    private func renderedColour(_ color: Color) throws -> RGBA {
+        let renderer = ImageRenderer(content: Rectangle().fill(color).frame(width: 2, height: 2))
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        return try rgbaPixels(from: image).pixel(x: 1, y: 1)
+    }
+
+    private func captureWindowRegion(
+        _ region: CGRect, in window: UIWindow, scale: CGFloat
+    ) throws -> LocalPixelBuffer {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        var didDraw = false
+        let image = UIGraphicsImageRenderer(size: region.size, format: format).image { context in
+            context.cgContext.translateBy(x: -region.minX, y: -region.minY)
+            didDraw = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        try #require(didDraw)
+        return try rgbaPixels(from: try #require(image.cgImage))
+    }
+
+    private func rgbaPixels(from image: CGImage) throws -> LocalPixelBuffer {
+        let width = image.width
+        let height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmapInfo =
+            CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let context = try #require(
+            CGContext(
+                data: &bytes, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: colorSpace, bitmapInfo: bitmapInfo))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return LocalPixelBuffer(width: width, height: height, bytes: bytes)
+    }
+
+    nonisolated fileprivate static func writePatternJPEG(
+        to url: URL,
+        kind: TestPatternKind,
+        timestamp: String = "2026:11:01 12:00:00"
+    ) throws {
+        let image = makePatternImage(width: 800, height: 600, kind: kind)
+        let properties: [CFString: Any] = [
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifDateTimeOriginal: timestamp,
+                kCGImagePropertyExifOffsetTimeOriginal: "+00:00",
+                kCGImagePropertyExifPixelXDimension: 800,
+                kCGImagePropertyExifPixelYDimension: 600,
+                kCGImagePropertyExifSubjectArea: [400, 300, 160, 120],
+            ],
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFModel: "TestCam"
+            ],
+        ]
+        let destination = try #require(
+            CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        try #require(CGImageDestinationFinalize(destination))
+    }
+
+    nonisolated fileprivate static func makePatternImage(
+        width: Int, height: Int, kind: TestPatternKind
+    ) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        switch kind {
+        case .uniformGray:
+            context.setFillColor(gray: 0.5, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        case .mildContrast:
+            context.setFillColor(gray: 0.45, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.setFillColor(gray: 0.55, alpha: 1)
+            for x in stride(from: 0, to: width, by: 16) {
+                context.fill(CGRect(x: x, y: 0, width: 8, height: height))
+            }
+        case .highContrastStripes:
+            context.setFillColor(gray: 0.02, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.setFillColor(gray: 0.98, alpha: 1)
+            for x in stride(from: 0, to: width, by: 16) {
+                context.fill(CGRect(x: x, y: 0, width: 8, height: height))
+            }
+        }
+        return context.makeImage()!
+    }
+}
+
+private enum TestPatternKind {
+    case uniformGray
+    case mildContrast
+    case highContrastStripes
+}
+
+private struct RGBA: Equatable, CustomStringConvertible {
+    let r: UInt8
+    let g: UInt8
+    let b: UInt8
+    let a: UInt8
+
+    var description: String { "(\(r), \(g), \(b), \(a))" }
+}
+
+private struct LocalPixelBuffer {
+    let width: Int
+    let height: Int
+    let bytes: [UInt8]
+
+    func pixel(x: Int, y: Int) -> RGBA {
+        let offset = (y * width + x) * 4
+        return RGBA(
+            r: bytes[offset], g: bytes[offset + 1], b: bytes[offset + 2], a: bytes[offset + 3])
+    }
+
+    func hasNonBlackInk() -> Bool {
+        for index in stride(from: 0, to: bytes.count, by: 4) {
+            if bytes[index] > 0 || bytes[index + 1] > 0 || bytes[index + 2] > 0 { return true }
+        }
+        return false
+    }
+
+    func hasPixelClose(
+        to target: RGBA,
+        in rect: CGRect? = nil,
+        tolerance: Int
+    ) -> Bool {
+        let minX = max(0, Int(rect?.minX ?? 0))
+        let maxX = min(width, Int(rect?.maxX ?? CGFloat(width)))
+        let minY = max(0, Int(rect?.minY ?? 0))
+        let maxY = min(height, Int(rect?.maxY ?? CGFloat(height)))
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let p = pixel(x: x, y: y)
+                guard p.a > 20 else { continue }
+                if abs(Int(p.r) - Int(target.r)) <= tolerance,
+                    abs(Int(p.g) - Int(target.g)) <= tolerance,
+                    abs(Int(p.b) - Int(target.b)) <= tolerance
+                {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
+
+@MainActor
+private final class StaticFrameThumbnails: GridThumbnailSource {
+    private let image: CGImage?
+    init(image: CGImage?) { self.image = image }
+    func cachedThumbnail(for photo: PhotoIdentity) -> GridThumbnailOutcome? {
+        image.map { .image($0) }
+    }
+    func companions(for photo: PhotoIdentity) -> GridCompanions { GridCompanions() }
+    func thumbnail(for photo: PhotoIdentity, priority: GridThumbnailPriority) async
+        -> GridThumbnailOutcome
+    {
+        image.map { .image($0) } ?? .unavailable
+    }
+}
+
+@MainActor
+private func eventually(
+    timeout: Duration = .seconds(5),
+    sourceLocation: SourceLocation = #_sourceLocation,
+    _ condition: () async -> Bool
+) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !(await condition()), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(await condition(), sourceLocation: sourceLocation)
+}
+
+private struct SharpnessGroupFixture {
+    let directory: URL
+
+    init() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    func photo(_ name: String, kind: TestPatternKind) throws -> PhotoSet {
+        let url = directory.appendingPathComponent(name)
+        try GroupSharpnessBadgeAndSchedulingTests.writePatternJPEG(to: url, kind: kind)
+        return try PhotoSet(
+            folderID: FolderIdentity(rawValue: "group-sharpness-tests"),
+            relativeFolderPath: "", jpegURL: url)
+    }
+
+    @MainActor
+    func makeEnvironment(
+        photos: [PhotoSet],
+        heldURLs: Set<URL> = [],
+        faceGate: GroupFaceGate = GroupFaceGate(holding: false)
+    ) -> GroupPipelineEnv {
+        let gate = GroupReadGate(heldURLs: heldURLs)
+        let pipeline = DetailPipeline(
+            cache: DetailCache(),
+            reader: GroupPipelineReader(gate: gate),
+            sizes: GroupNativeSize()
+        )
+        let scheduler = RegionSharpnessScheduler(
+            analyzer: RegionSharpnessAnalyzer(
+                reader: DetailRegionSharpnessReading(details: pipeline),
+                faces: GroupFaceDetector(gate: faceGate)
+            )
+        )
+        let byID = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
+        let source = PipelineDetailImages(
+            pipeline: pipeline,
+            set: { byID[$0] },
+            regionScheduler: scheduler
+        )
+        return GroupPipelineEnv(
+            source: source, pipeline: pipeline, scheduler: scheduler, gate: gate, faceGate: faceGate
+        )
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: directory) }
+}
+
+private struct GroupPipelineEnv {
+    let source: PipelineDetailImages
+    let pipeline: DetailPipeline
+    let scheduler: RegionSharpnessScheduler
+    let gate: GroupReadGate
+    let faceGate: GroupFaceGate
+
+    func window(for photo: PhotoSet) -> DetailPhotoWindow {
+        DetailPhotoWindow(
+            id: UUID(), current: DetailNeighbour(photo: photo.id, position: 0),
+            neighbours: [], direction: 1, mode: .rawFirst, screenPixels: 1200)
+    }
+
+    func finish() async {
+        await gate.releaseAll()
+        await faceGate.release()
+        await source.closeRegionAnalysis()
+        await pipeline.close()
+    }
+}
+
+private actor GroupReadGate {
+    private var heldURLs: Set<URL>
+    private var waiters: [URL: [CheckedContinuation<Void, Never>]] = [:]
+    private(set) var startedURLs: [URL] = []
+
+    init(heldURLs: Set<URL>) { self.heldURLs = heldURLs }
+
+    func waitIfHeld(url: URL) async {
+        startedURLs.append(url)
+        guard heldURLs.contains(url) else { return }
+        await withCheckedContinuation { waiters[url, default: []].append($0) }
+    }
+
+    func release(url: URL) {
+        heldURLs.remove(url)
+        let pending = waiters.removeValue(forKey: url) ?? []
+        for waiter in pending { waiter.resume() }
+    }
+
+    func releaseAll() {
+        heldURLs.removeAll()
+        let pending = waiters.values.flatMap { $0 }
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
+}
+
+private struct GroupPipelineReader: DetailReading {
+    let gate: GroupReadGate
+
+    func read(_ step: DetailPreviewStep, displayPixels: Int) async -> DetailReadOutcome {
+        await gate.waitIfHeld(url: step.source.url)
+        return .image(
+            loadJPEG(url: step.source.url)
+                ?? GroupSharpnessBadgeAndSchedulingTests.makePatternImage(
+                    width: 800, height: 600, kind: .uniformGray))
+    }
+
+    func fullRaster(_ source: DetailSource) async -> DetailReadOutcome {
+        await gate.waitIfHeld(url: source.url)
+        return .image(
+            loadJPEG(url: source.url)
+                ?? GroupSharpnessBadgeAndSchedulingTests.makePatternImage(
+                    width: 800, height: 600, kind: .uniformGray))
+    }
+
+    func nativeRAW(_ source: DetailSource) async -> CGImage? { nil }
+
+    func screenRAW(_ source: DetailSource, longEdge: Int) async -> CGImage? { nil }
+
+    private func loadJPEG(url: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+}
+
+private struct GroupNativeSize: DetailNativeSizeReading {
+    func nativeSize(of reference: DetailSource, isRAW: Bool) -> CGSize? {
+        CGSize(width: 800, height: 600)
+    }
+}
+
+private actor GroupFaceGate {
+    private var holding: Bool
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    init(holding: Bool) { self.holding = holding }
+
+    func detect() async -> FaceDetectionOutcome {
+        if holding { await withCheckedContinuation { waiters.append($0) } }
+        return .faces([])
+    }
+
+    func release() {
+        holding = false
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
+}
+
+private struct GroupFaceDetector: FaceRegionDetecting {
+    let gate: GroupFaceGate
+    func detectFaces(on image: CGImage) async -> FaceDetectionOutcome { await gate.detect() }
+}
+
+private final class EarlyAutofocusRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: RegionSharpnessPathResult?
+    var result: RegionSharpnessPathResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+    func record(_ value: RegionSharpnessPathResult) {
+        lock.lock()
+        stored = value
+        lock.unlock()
+    }
+}

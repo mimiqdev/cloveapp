@@ -9013,6 +9013,28 @@
         }
       }
     },
+    "Sharper in group": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sharper in group"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组内较清晰"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "組內較清晰"
+          }
+        }
+      }
+    },
     "Short telephoto": {
       "localizations": {
         "en": {
@@ -9451,6 +9473,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "略過已標記的相片。"
+          }
+        }
+      }
+    },
+    "Softer in group": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Softer in group"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组内较模糊"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "組內較模糊"
           }
         }
       }

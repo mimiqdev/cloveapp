@@ -28,6 +28,9 @@ final class FolderPreparationCoordinator {
     private var thumbnailObserverToken: UUID?
     private var schedulerEventsTask: Task<Void, Never>?
     private var preparationTask: Task<Void, Never>?
+    private var groupSharpnessTask: Task<Void, Never>?
+    private var pendingGroupSets: [[ScannedPhotoSet]] = []
+    private var groupSubmissionEpoch: UInt64 = 0
 
     private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
     private var analysisSettlementWaiters: [CheckedContinuation<Void, Never>] = []
@@ -111,7 +114,25 @@ final class FolderPreparationCoordinator {
             if hasFinishedScan {
                 restartPreparationIfNeeded()
             }
+            if !pendingGroupSets.isEmpty, groupSharpnessTask == nil {
+                restartGroupSharpnessSubmission()
+            }
         }
+    }
+
+    /// Submits multi-photo similar groups for low-priority background `.scored` sharpness
+    /// analysis (#383 Stage 2), skipping singletons and honoring pause/close/location-loss
+    /// lifecycle.
+    func submitSimilarGroups(_ groups: [[ScannedPhotoSet]]) {
+        guard !isClosed, locationLossReason == nil, regionScheduler != nil else { return }
+        pendingGroupSets = groups.filter { $0.count >= 2 }
+        groupSubmissionEpoch &+= 1
+        if pendingGroupSets.isEmpty {
+            groupSharpnessTask?.cancel()
+            groupSharpnessTask = nil
+            return
+        }
+        restartGroupSharpnessSubmission()
     }
 
     func markLocationLost(_ reason: FolderLocationLoss.Reason) {
@@ -164,12 +185,16 @@ final class FolderPreparationCoordinator {
         }
         schedulerEventsTask?.cancel()
         preparationTask?.cancel()
+        groupSharpnessTask?.cancel()
+        pendingGroupSets.removeAll()
         inFlightAnalysisKeys.removeAll()
         resumeAllWaiters()
         await schedulerEventsTask?.value
         await preparationTask?.value
+        await groupSharpnessTask?.value
         schedulerEventsTask = nil
         preparationTask = nil
+        groupSharpnessTask = nil
     }
 
     // MARK: - Observers
@@ -616,9 +641,97 @@ final class FolderPreparationCoordinator {
         }
     }
 
+    private func restartGroupSharpnessSubmission() {
+        groupSharpnessTask?.cancel()
+        groupSharpnessTask = nil
+        guard !isClosed, locationLossReason == nil, regionScheduler != nil else { return }
+        let groups = pendingGroupSets
+        guard !groups.isEmpty else { return }
+        let epoch = groupSubmissionEpoch
+        groupSharpnessTask = Task { @MainActor [weak self] in
+            await self?.runGroupSharpnessSubmission(groups: groups, epoch: epoch)
+        }
+    }
+
+    private func runGroupSharpnessSubmission(
+        groups: [[ScannedPhotoSet]],
+        epoch: UInt64
+    ) async {
+        defer {
+            if groupSubmissionEpoch == epoch {
+                groupSharpnessTask = nil
+            }
+        }
+        guard let regionScheduler, !isClosed, !Task.isCancelled, locationLossReason == nil else {
+            return
+        }
+
+        var requestGroups: [[RegionSharpnessRequest]] = []
+        requestGroups.reserveCapacity(groups.count)
+        for group in groups {
+            while isPausedForMemoryPressure {
+                await waitWhilePaused()
+                guard !isClosed, !Task.isCancelled, locationLossReason == nil,
+                    groupSubmissionEpoch == epoch
+                else { return }
+            }
+            guard !isClosed, !Task.isCancelled, locationLossReason == nil,
+                groupSubmissionEpoch == epoch
+            else { return }
+
+            var resolvedGroup: [RegionSharpnessRequest] = []
+            resolvedGroup.reserveCapacity(group.count)
+            for scanned in group {
+                if let direct = FolderPreparationAccountant.makeRegionRequest(
+                    for: scanned, folder: folder)
+                {
+                    resolvedGroup.append(direct)
+                } else if let resolved = await resolveRegionRequest(for: scanned) {
+                    resolvedGroup.append(resolved)
+                }
+                guard !isClosed, !Task.isCancelled, locationLossReason == nil,
+                    groupSubmissionEpoch == epoch
+                else { return }
+            }
+            if resolvedGroup.count >= 2 {
+                requestGroups.append(resolvedGroup)
+            }
+        }
+
+        while isPausedForMemoryPressure {
+            await waitWhilePaused()
+            guard !isClosed, !Task.isCancelled, locationLossReason == nil,
+                groupSubmissionEpoch == epoch
+            else { return }
+        }
+        guard !requestGroups.isEmpty else {
+            if groupSubmissionEpoch == epoch {
+                pendingGroupSets.removeAll()
+            }
+            return
+        }
+        guard !isClosed, !Task.isCancelled, locationLossReason == nil,
+            groupSubmissionEpoch == epoch
+        else { return }
+
+        let submittedGroups = requestGroups
+        _ = try? await session.withAdmittedWork {
+            await regionScheduler.submitSimilarGroups(
+                submittedGroups, priority: .folder, mode: .scored)
+        }
+        if groupSubmissionEpoch == epoch, !isClosed, !Task.isCancelled,
+            locationLossReason == nil, !isPausedForMemoryPressure
+        {
+            pendingGroupSets.removeAll()
+        }
+    }
+
     private func cancelBackgroundWork() {
         preparationTask?.cancel()
         preparationTask = nil
+        groupSharpnessTask?.cancel()
+        groupSharpnessTask = nil
+        pendingGroupSets.removeAll()
     }
 
     private func waitWhilePaused() async {

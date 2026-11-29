@@ -348,15 +348,55 @@ extension SampleDetailImages: DetailRegionSharpnessSource {
             timings: RegionSharpnessTimings())
     }
 
+    func prepareGroupSharpness(
+        members: [PhotoIdentity],
+        current: PhotoIdentity?
+    ) async -> DetailGroupSharpnessPreparation {
+        guard members.count >= 2 else { return .empty }
+        var analyses: [PhotoIdentity: RegionSharpnessAnalysis] = [:]
+        for member in members {
+            guard let score = Self.sampleGroupSharpnessScore(for: member.stem) else { continue }
+            analyses[member] = RegionSharpnessAnalysis(
+                autofocus: .unavailable(.noAutofocusMetadata(Self.noMetadata)),
+                faces: .regions([
+                    Self.evidence(
+                        .face,
+                        group: 0,
+                        region: NormalizedRegion(x: 0.34, y: 0.22, width: 0.28, height: 0.40),
+                        score: score
+                    )
+                ]),
+                acquisitionFailure: nil,
+                timings: RegionSharpnessTimings()
+            )
+        }
+        return DetailGroupSharpnessPreparation(
+            analyses: analyses,
+            keyToPhotoID: [:],
+            urlsByPhotoID: [:],
+            expectsSchedulerUpdates: false
+        )
+    }
+
+    private static func sampleGroupSharpnessScore(for stem: String) -> Double? {
+        switch stem {
+        case "mmq02696": 120
+        case "mmq02697": 80
+        case "mmq02698": 30
+        default: nil
+        }
+    }
+
     private static func evidence(
         _ kind: SharpnessRegionKind,
         group: Int? = nil,
-        region: NormalizedRegion
+        region: NormalizedRegion,
+        score: Double = 1
     ) -> RegionSharpnessEvidence {
         RegionSharpnessEvidence(
             kind: kind, groupIndex: group, region: region,
             score: RegionSharpnessScore(
-                tenengradMeanSquare: 1, sampledPixels: 64, sampledWidth: 8, sampledHeight: 8),
+                tenengradMeanSquare: score, sampledPixels: 64, sampledWidth: 8, sampledHeight: 8),
             unavailableBecause: nil)
     }
 

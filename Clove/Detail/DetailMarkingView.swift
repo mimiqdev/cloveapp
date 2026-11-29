@@ -155,6 +155,25 @@ struct DetailMarkingView: View {
     @State private var focusAnalysisID = UUID()
     @State private var inspectedFocusRegionID: String?
     @State private var focusTracking = DetailFocusTrackingState()
+    @State private var groupSharpness = GroupSharpnessCoordinator()
+
+    private struct GroupSharpnessSyncKey: Equatable {
+        let sourceID: ObjectIdentifier?
+        let openGeneration: Int
+        let groupID: GroupID?
+        let memberIDs: [PhotoIdentity]
+        let current: PhotoIdentity?
+    }
+
+    private var groupSharpnessSyncKey: GroupSharpnessSyncKey {
+        GroupSharpnessSyncKey(
+            sourceID: (images as? DetailRegionSharpnessSource).map { ObjectIdentifier($0) },
+            openGeneration: browsing.openGeneration,
+            groupID: expandedGroup?.id,
+            memberIDs: expandedGroup?.visibleMembers.map(\.id) ?? [],
+            current: photo.id
+        )
+    }
 
     private struct DisplayOrientationKey: Equatable {
         let photoID: PhotoIdentity
@@ -337,12 +356,22 @@ struct DetailMarkingView: View {
             ) {
                 await loadFocusRegions(for: photo)
             }
+            .task(id: groupSharpnessSyncKey) {
+                await groupSharpness.sync(
+                    source: images as? DetailRegionSharpnessSource,
+                    generation: browsing.openGeneration,
+                    groupID: expandedGroup?.id,
+                    memberIDs: expandedGroup?.visibleMembers.map(\.id) ?? [],
+                    current: photo.id
+                )
+            }
             .onDisappear {
                 cancelUpgradeTask()
                 shown = nil
                 shownPhoto = nil
                 phase = .placeholder(nil)
                 focusTracking.reset()
+                groupSharpness.reset(demoteOn: images as? DetailRegionSharpnessSource)
                 currentWindow = nil
                 Task { await images.leave(window: windowID) }
             }
@@ -1014,6 +1043,8 @@ struct DetailMarkingView: View {
                                 current: photo.id,
                                 thumbnails: browsing.thumbnails,
                                 gridPickerDismissToken: gridPickerDismissToken,
+                                groupSharpnessAdvisories: groupSharpness.advisories(
+                                    for: expandedGroup),
                                 openPhoto: openFilmstripPhoto,
                                 selectGroupPhoto: selectFilmstripGroupPhoto,
                                 expandGroup: expandFilmstripGroup,
@@ -1034,6 +1065,8 @@ struct DetailMarkingView: View {
                                 current: photo.id,
                                 thumbnails: browsing.thumbnails,
                                 gridPickerDismissToken: gridPickerDismissToken,
+                                groupSharpnessAdvisories: groupSharpness.advisories(
+                                    for: expandedGroup),
                                 openPhoto: openFilmstripPhoto,
                                 selectGroupPhoto: selectFilmstripGroupPhoto,
                                 expandGroup: expandFilmstripGroup,
@@ -1248,6 +1281,7 @@ struct DetailMarkingView: View {
                     current: photo.id,
                     thumbnails: browsing.thumbnails,
                     gridPickerDismissToken: gridPickerDismissToken,
+                    groupSharpnessAdvisories: groupSharpness.advisories(for: expandedGroup),
                     openPhoto: openFilmstripPhoto,
                     selectGroupPhoto: selectFilmstripGroupPhoto,
                     expandGroup: expandFilmstripGroup,
@@ -1499,6 +1533,7 @@ struct DetailMarkingView: View {
                         current: photo.id,
                         thumbnails: browsing.thumbnails,
                         gridPickerDismissToken: gridPickerDismissToken,
+                        groupSharpnessAdvisories: groupSharpness.advisories(for: expandedGroup),
                         openPhoto: openFilmstripPhoto,
                         selectGroupPhoto: selectFilmstripGroupPhoto,
                         expandGroup: expandFilmstripGroup,
@@ -1624,6 +1659,7 @@ struct DetailMarkingView: View {
                 thumbnails: browsing.thumbnails,
                 metrics: .compact,
                 gridPickerDismissToken: gridPickerDismissToken,
+                groupSharpnessAdvisories: groupSharpness.advisories(for: expandedGroup),
                 openPhoto: openFilmstripPhoto,
                 selectGroupPhoto: selectFilmstripGroupPhoto,
                 expandGroup: expandFilmstripGroup,
