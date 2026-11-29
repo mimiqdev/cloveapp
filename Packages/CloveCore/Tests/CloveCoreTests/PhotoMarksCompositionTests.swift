@@ -160,6 +160,10 @@ struct PhotoMarksCompositionTests {
             xmp: XMPMarks(orientation: .external(9)),
             persistence: try rawPersistence())
         #expect(externalRaw.orientation == nil)
+        #expect(externalRaw.orientationState == .external(9))
+        #expect(
+            externalRaw.applying(.rating(try #require(Rating(rawValue: 2)))).orientationState
+                == .external(9))
 
         // Standalone JPEG/HIF reads orientation override from CloveMarkStore only.
         let untouchedStandalone = PhotoMarks(

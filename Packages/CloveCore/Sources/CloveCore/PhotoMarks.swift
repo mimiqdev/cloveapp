@@ -107,8 +107,16 @@ public struct PhotoMarks: Hashable, Sendable {
     public var label: ColourLabel
     /// Ordered, deduplicated keywords (`dc:subject`).
     public var keywords: [String]
-    /// Lossless EXIF/TIFF orientation override (`1...8`), or `nil` to follow the file's EXIF base.
-    public var orientation: PhotoOrientation?
+    /// Lossless EXIF/TIFF orientation override (`1...8`), or `nil` to follow the file's EXIF base
+    /// (including when disk holds an out-of-range external XMP integer).
+    public var orientation: PhotoOrientation? {
+        get { orientationState.orientation }
+        set { orientationState = newValue.map(XMPOrientation.oriented) ?? .unset }
+    }
+
+    /// Exact persisted orientation value (`.unset`, `.oriented(1...8)`, or `.external(Int)`),
+    /// preserved across reads and updates so undo/redo can restore external XMP values verbatim.
+    public var orientationState: XMPOrientation
 
     /// Whether the photo is rejected; Reject is the rating value −1 (PRD P0-05).
     public var isRejected: Bool { rating.isRejected }
@@ -120,10 +128,24 @@ public struct PhotoMarks: Hashable, Sendable {
         keywords: [String] = [],
         orientation: PhotoOrientation? = nil
     ) {
+        self.init(
+            rating: rating,
+            label: label,
+            keywords: keywords,
+            orientationState: orientation.map(XMPOrientation.oriented) ?? .unset)
+    }
+
+    /// Creates marks with an explicit `XMPOrientation` state (preserving external XMP values).
+    public init(
+        rating: Rating = .unrated,
+        label: ColourLabel = .clear,
+        keywords: [String] = [],
+        orientationState: XMPOrientation
+    ) {
         self.rating = rating
         self.label = label
         self.keywords = PhotoKeywords.deduplicated(keywords)
-        self.orientation = orientation
+        self.orientationState = orientationState
     }
 
     /// The marks Clove stores for a photo, before its sidecar read finishes (PRD P0-05, P0-08).
@@ -180,29 +202,30 @@ public struct PhotoMarks: Hashable, Sendable {
         case .cloveStorage:
             keywords = stored?.keywords ?? embedded?.keywords ?? []
         }
-        let orientation: PhotoOrientation?
+        let orientationState: XMPOrientation
         switch persistence.orientation {
         case .xmpSidecar:
-            orientation = xmp?.orientation.orientation
+            orientationState = xmp?.orientation ?? .unset
         case .cloveStorage:
-            orientation = stored?.orientation
+            orientationState = stored?.orientation.map(XMPOrientation.oriented) ?? .unset
         }
-        self.init(rating: rating, label: label, keywords: keywords, orientation: orientation)
+        self.init(
+            rating: rating, label: label, keywords: keywords, orientationState: orientationState)
     }
 }
 
 extension PhotoMarks {
     /// The marks after a request, replacing only the fields it names.
     public func applying(_ change: MarkChange) -> PhotoMarks {
-        let nextOrientation: PhotoOrientation? =
+        let nextOrientationState: XMPOrientation =
             switch change.orientation {
-            case .keep: orientation
+            case .keep: orientationState
             case .set(let updated): updated
             }
         return PhotoMarks(
             rating: change.rating ?? rating,
             label: change.label ?? label,
             keywords: change.keywords ?? keywords,
-            orientation: nextOrientation)
+            orientationState: nextOrientationState)
     }
 }

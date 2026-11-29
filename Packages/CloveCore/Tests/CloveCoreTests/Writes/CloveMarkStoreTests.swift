@@ -313,7 +313,7 @@ private func makeStore(_ folder: WriteTestFolder, _ double: WriteFileSystemDoubl
     #expect(legacy.rating == three)
 
     // Persist orientation override alongside existing rating, and reload from a fresh store instance.
-    try await store.apply(CloveMarkChange(orientation: .set(.right)), to: identity)
+    try await store.apply(CloveMarkChange(orientation: .set(.oriented(.right))), to: identity)
     let reloadedStore = makeStore(folder, WriteFileSystemDouble())
     let rotated = try #require(try await reloadedStore.marks(for: identity))
     #expect(rotated.rating == three)
@@ -330,7 +330,7 @@ private func makeStore(_ folder: WriteTestFolder, _ double: WriteFileSystemDoubl
     #expect(try await reloadedStore.marks(for: movedIdentity)?.orientation == .right)
 
     // Clearing orientation when no other marks remain removes the photo entry.
-    try await reloadedStore.apply(CloveMarkChange(orientation: .set(nil)), to: movedIdentity)
+    try await reloadedStore.apply(CloveMarkChange(orientation: .set(.unset)), to: movedIdentity)
     #expect(try await reloadedStore.marks(for: movedIdentity) == nil)
 
     // Invalid stored orientation (outside 1...8) is treated as corrupt storage.

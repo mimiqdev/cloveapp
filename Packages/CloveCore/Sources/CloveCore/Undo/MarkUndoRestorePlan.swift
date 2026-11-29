@@ -10,8 +10,8 @@ enum MarkFieldValue: Hashable, Sendable {
     case label(ColourLabel)
     /// The ordered, deduplicated keyword list.
     case keywords([String])
-    /// The orientation override, or `nil` when absent / following EXIF base.
-    case orientation(PhotoOrientation?)
+    /// The persisted orientation state (`1...8`, `.unset`, or `.external(Int)`).
+    case orientation(XMPOrientation)
 }
 
 /// Field-level helpers shared by recording and restoring (PRD P0-05; DEV-PLAN C5).
@@ -43,7 +43,7 @@ enum MarkUndoFields {
         case .rating: .rating(marks.rating)
         case .label: .label(marks.label)
         case .keywords: .keywords(marks.keywords)
-        case .orientation: .orientation(marks.orientation)
+        case .orientation: .orientation(marks.orientationState)
         }
     }
 

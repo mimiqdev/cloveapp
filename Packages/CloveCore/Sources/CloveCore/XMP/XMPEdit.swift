@@ -45,7 +45,7 @@ public struct XMPEdit: Hashable, Sendable {
 
     /// An edit that only sets or clears `tiff:Orientation`.
     public static func orientation(_ orientation: PhotoOrientation?) -> XMPEdit {
-        XMPEdit(orientation: .set(orientation))
+        XMPEdit(orientation: .set(orientation.map(XMPOrientation.oriented) ?? .unset))
     }
 }
 
@@ -79,6 +79,6 @@ public enum XMPKeywordsChange: Hashable, Sendable {
 public enum XMPOrientationChange: Hashable, Sendable {
     /// Leave the on-disk orientation unchanged, including an external integer value.
     case keep
-    /// Write `"1"`…`"8"` as `tiff:Orientation`, or remove `tiff:Orientation` if `nil`.
-    case set(PhotoOrientation?)
+    /// Write a standard orientation, remove `tiff:Orientation` (`unset`), or restore an external integer.
+    case set(XMPOrientation)
 }

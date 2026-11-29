@@ -108,8 +108,8 @@ extension XMPPacket {
         case .keep:
             break
         case .set(let orientation):
-            if let orientation {
-                let text = String(orientation.rawValue)
+            if let rawValue = orientation.rawIntegerValue {
+                let text = String(rawValue)
                 if let location = analyzed.orientation {
                     splices.append(try Self.replacement(of: location, with: text))
                 } else {
@@ -287,7 +287,7 @@ extension XMPPacket {
             expected.keywords = PhotoKeywords.deduplicated(keywords)
         }
         if case .set(let orientation) = edit.orientation {
-            expected.orientation = orientation.map(XMPOrientation.oriented) ?? .unset
+            expected.orientation = orientation
         }
         return expected
     }

@@ -211,4 +211,18 @@ struct XMPOrientationTests {
         #expect(!clearedText.contains("xmlns:tiff"))
         #expect(try xmpCodec.read(clearedPacket).orientation == .unset)
     }
+
+    @Test func restoresExternalOrientationValueVerbatim() throws {
+        let externalPacket = try xmpCodec.write(
+            XMPEdit(orientation: .set(.external(9))), into: nil)
+        #expect(try xmpCodec.read(externalPacket).orientation == .external(9))
+        let rotated = try xmpCodec.write(.orientation(.right), into: externalPacket)
+        #expect(try xmpCodec.read(rotated).orientation == .oriented(.right))
+        let restored = try xmpCodec.write(
+            XMPEdit(orientation: .set(.external(9))), into: rotated)
+        #expect(try xmpCodec.read(restored).orientation == .external(9))
+        #expect(
+            String(decoding: restored, as: UTF8.self).contains(
+                "<tiff:Orientation>9</tiff:Orientation>"))
+    }
 }

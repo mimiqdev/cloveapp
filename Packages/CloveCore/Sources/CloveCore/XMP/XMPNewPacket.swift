@@ -40,10 +40,12 @@ extension XMPCodec {
                 expected.keywords = keywords
             }
         }
-        if case .set(let orientation) = edit.orientation, let orientation {
+        if case .set(let orientation) = edit.orientation,
+            let rawValue = orientation.rawIntegerValue
+        {
             namespaces += " xmlns:tiff=\"\(XMPProperty.tiffNamespaceURI)\""
-            propertyLines.append("   <tiff:Orientation>\(orientation.rawValue)</tiff:Orientation>")
-            expected.orientation = .oriented(orientation)
+            propertyLines.append("   <tiff:Orientation>\(rawValue)</tiff:Orientation>")
+            expected.orientation = orientation
         }
 
         var lines = [

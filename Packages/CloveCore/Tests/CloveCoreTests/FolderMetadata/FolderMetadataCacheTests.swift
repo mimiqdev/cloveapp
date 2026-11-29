@@ -443,7 +443,7 @@ struct FolderMetadataCacheTests {
         #expect(photos["directorysidecar"]?.sidecarRevision == nil)
     }
 
-    @Test func decodesLegacyCacheWithoutOrientationKeysAndPreservesExternalOrientation() throws {
+    @Test func invalidatesLegacyV1CacheAndPreservesCurrentOrientationFields() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -481,37 +481,52 @@ struct FolderMetadataCacheTests {
         }
         #expect(loadedXMP?.orientation == .external(9))
 
-        // Strip orientation / exifOrientation keys recursively to simulate a pre-orientation cache file.
-        func removingOrientationKeys(from value: Any) -> Any {
+        // Simulate an actual legacy v1 cache file (version 1, missing orientation keys).
+        func makeLegacyV1(from value: Any) -> Any {
             if var dictionary = value as? [String: Any] {
+                if dictionary["version"] != nil {
+                    dictionary["version"] = 1
+                }
                 dictionary.removeValue(forKey: "exifOrientation")
                 dictionary.removeValue(forKey: "orientation")
                 for (k, v) in dictionary {
-                    dictionary[k] = removingOrientationKeys(from: v)
+                    dictionary[k] = makeLegacyV1(from: v)
                 }
                 return dictionary
             }
             if let array = value as? [Any] {
-                return array.map(removingOrientationKeys(from:))
+                return array.map(makeLegacyV1(from:))
             }
             return value
         }
 
         let url = cache.fileURL(for: folderID)
         let rawObject = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
-        let stripped = removingOrientationKeys(from: rawObject)
-        let legacyData = try JSONSerialization.data(withJSONObject: stripped)
+        let legacyV1 = makeLegacyV1(from: rawObject)
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyV1)
         try legacyData.write(to: url)
 
-        guard case .loaded(let legacyLoaded) = cache.loadWithOutcome(folderID: folderID) else {
-            Issue.record("Expected legacy payload to decode cleanly")
-            return
+        // Legacy caches decode without crashing and are rejected cleanly so EXIF/XMP orientation
+        // are re-read from disk once on upgrade instead of defaulting to .up/.unset.
+        #expect(cache.loadWithOutcome(folderID: folderID) == .unusable)
+        #expect(cache.load(folderID: folderID).isEmpty)
+
+        // Even with matching version, an entry lacking exifOrientation is unusable.
+        func removingExifOrientationOnly(from value: Any) -> Any {
+            if var dictionary = value as? [String: Any] {
+                dictionary.removeValue(forKey: "exifOrientation")
+                for (k, v) in dictionary {
+                    dictionary[k] = removingExifOrientationOnly(from: v)
+                }
+                return dictionary
+            }
+            if let array = value as? [Any] {
+                return array.map(removingExifOrientationOnly(from:))
+            }
+            return value
         }
-        #expect(legacyLoaded[key]?.primary?.exifOrientation == .up)
-        guard case .raw(_, let legacyXMP) = legacyLoaded[key]?.marks else {
-            Issue.record("Expected raw marks payload in legacy cache")
-            return
-        }
-        #expect(legacyXMP?.orientation == .unset)
+        try JSONSerialization.data(withJSONObject: removingExifOrientationOnly(from: rawObject))
+            .write(to: url)
+        #expect(cache.loadWithOutcome(folderID: folderID) == .unusable)
     }
 }

@@ -30,7 +30,7 @@ func undoSeedSidecar(_ marks: PhotoMarks, at url: URL) async {
             rating: .set(marks.rating),
             label: .set(marks.label),
             keywords: .set(marks.keywords),
-            orientation: .set(marks.orientation)),
+            orientation: .set(marks.orientationState)),
         to: url)
 }
 
@@ -56,7 +56,7 @@ func undoCurrentMarks(
             marks.rating = packet.rating.rating ?? .unrated
             marks.label = packet.label
             marks.keywords = packet.keywords
-            marks.orientation = packet.orientation.orientation
+            marks.orientationState = packet.orientation
         }
     }
     return marks

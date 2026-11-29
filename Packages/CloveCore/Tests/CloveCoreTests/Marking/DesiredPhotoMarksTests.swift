@@ -85,5 +85,15 @@ struct DesiredPhotoMarksTests {
             photo: photo, current: first.after, expected: first.after, target: first.before,
             fields: first.change)
         #expect(restoreFirst == .orientation(nil))
+
+        let otherPhoto = PhotoIdentity(
+            folderID: FolderIdentity(rawValue: "test"), relativeFolderPath: "", stem: "external")
+        let withExternal = PhotoMarks(orientationState: .external(9))
+        let rotatedExternal = desired.apply(
+            .orientation(.right), to: otherPhoto, confirmed: withExternal)
+        let restoreExternal = DesiredMarkRestore.change(
+            photo: otherPhoto, current: rotatedExternal.after, expected: rotatedExternal.after,
+            target: rotatedExternal.before, fields: rotatedExternal.change)
+        #expect(restoreExternal == MarkChange(orientation: .set(.external(9))))
     }
 }

@@ -111,7 +111,7 @@ public actor CloveMarkStore {
             marks.keywords = PhotoKeywords.deduplicated(keywords)
         }
         if case .set(let orientation) = change.orientation {
-            marks.orientation = orientation
+            marks.orientation = orientation.orientation
         }
         storage.set(marks, for: identity)
         try save(storage, folderID: identity.folderID)

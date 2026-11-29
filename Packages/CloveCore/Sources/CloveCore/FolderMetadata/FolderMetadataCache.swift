@@ -332,7 +332,7 @@ public struct FolderMetadataCache: Sendable {
 // MARK: - On-disk JSON representation
 
 private struct StoredFolderMetadata: Codable, Sendable {
-    static let currentVersion = 1
+    static let currentVersion = 2
 
     var version: Int
     var folder: String
@@ -468,13 +468,9 @@ private struct StoredFolderMetadata: Codable, Sendable {
             {
                 return nil
             }
-            let orientation: PhotoOrientation
-            if let exifOrientation {
-                guard let parsed = PhotoOrientation(rawValue: exifOrientation) else { return nil }
-                orientation = parsed
-            } else {
-                orientation = .up
-            }
+            guard let exifOrientation,
+                let orientation = PhotoOrientation(rawValue: exifOrientation)
+            else { return nil }
             let body = bodyModel.flatMap { CameraBody(model: $0, serial: bodySerial) }
             let filter = PhotoFilterMetadata(
                 camera: filterCamera,
@@ -501,14 +497,7 @@ private struct StoredFolderMetadata: Codable, Sendable {
             }
             self.label = marks.label.rawValue
             self.keywords = marks.keywords
-            switch marks.orientation {
-            case .unset:
-                self.orientation = nil
-            case .oriented(let orientation):
-                self.orientation = orientation.rawValue
-            case .external(let value):
-                self.orientation = value
-            }
+            self.orientation = marks.orientation.rawIntegerValue
         }
 
         var xmpMarks: XMPMarks {

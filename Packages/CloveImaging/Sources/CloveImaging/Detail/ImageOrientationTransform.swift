@@ -10,6 +10,10 @@ import ImageIO
 /// renders, and focus-region overlays rotate immediately without re-decoding source files.
 public enum ImageOrientationTransform: Sendable {
     private static let context = CIContext(options: [.cacheIntermediates: false])
+    private static let highPrecisionContext = CIContext(options: [
+        .cacheIntermediates: false,
+        .workingFormat: CIFormat.RGBAf.rawValue,
+    ])
 
     private struct Matrix: Equatable {
         let m00: Int
@@ -128,7 +132,45 @@ public enum ImageOrientationTransform: Sendable {
         let delta = deltaOrientation(from: base, to: effective)
         guard delta != .up else { return image }
         let oriented = CIImage(cgImage: image).oriented(forExifOrientation: Int32(delta.rawValue))
-        return context.createCGImage(oriented, from: oriented.extent)
+        let format = outputFormat(for: image)
+        let activeContext =
+            (image.bitsPerComponent > 8 || image.bitmapInfo.contains(.floatComponents))
+            ? highPrecisionContext
+            : context
+        for colorSpace in outputColorSpaces(for: image) {
+            if let rendered = activeContext.createCGImage(
+                oriented, from: oriented.extent, format: format, colorSpace: colorSpace)
+            {
+                return rendered
+            }
+        }
+        return activeContext.createCGImage(oriented, from: oriented.extent)
+    }
+
+    private static func outputFormat(for image: CGImage) -> CIFormat {
+        if image.bitmapInfo.contains(.floatComponents) {
+            return image.bitsPerComponent >= 32 ? .RGBAf : .RGBAh
+        }
+        return image.bitsPerComponent > 8 ? .RGBA16 : .RGBA8
+    }
+
+    private static func outputColorSpaces(for image: CGImage) -> [CGColorSpace] {
+        var candidates: [CGColorSpace] = []
+        if let colorSpace = image.colorSpace, colorSpace.model == .rgb {
+            candidates.append(colorSpace)
+        }
+        if image.colorSpace?.isWideGamutRGB == true,
+            let displayP3 = CGColorSpace(name: CGColorSpace.displayP3),
+            !candidates.contains(where: { $0 == displayP3 })
+        {
+            candidates.append(displayP3)
+        }
+        if let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+            !candidates.contains(where: { $0 == srgb })
+        {
+            candidates.append(srgb)
+        }
+        return candidates
     }
 
     /// Rotates an already-upright `CGImage` clockwise by `turns` 90° steps (modulo 4).

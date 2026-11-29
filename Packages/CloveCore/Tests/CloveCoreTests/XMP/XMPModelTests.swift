@@ -53,8 +53,12 @@ func keepsOutOfRangeRatingsExternal(value: Int) {
                 rating: .keep, label: .keep, keywords: .set(["sky", "dawn"]), orientation: .keep))
     #expect(
         XMPEdit.orientation(.right)
-            == XMPEdit(rating: .keep, label: .keep, keywords: .keep, orientation: .set(.right)))
-    #expect(XMPEdit.orientation(nil).orientation == .set(nil))
+            == XMPEdit(
+                rating: .keep, label: .keep, keywords: .keep,
+                orientation: .set(.oriented(.right))))
+    #expect(XMPEdit.orientation(nil).orientation == .set(.unset))
+    #expect(
+        XMPEdit(orientation: .set(.external(9))).orientation == .set(.external(9)))
 }
 
 @Test func ownedPropertiesUseTheStandardNamespaceAndNames() {

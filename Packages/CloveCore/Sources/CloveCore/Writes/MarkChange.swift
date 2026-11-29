@@ -4,8 +4,8 @@ import Foundation
 public enum OrientationChange: Hashable, Sendable {
     /// Leave the stored orientation untouched.
     case keep
-    /// Set an orientation override (`1...8`), or `nil` to clear back to the file's EXIF base.
-    case set(PhotoOrientation?)
+    /// Set a standard orientation (`1...8`), clear (`unset`), or restore an external XMP value.
+    case set(XMPOrientation)
 }
 
 /// One request to change marks on a photo set: the rating, label, keywords, and/or orientation.
@@ -55,7 +55,7 @@ public struct MarkChange: Hashable, Sendable {
 
     /// A request that sets or clears (`nil`) only the orientation override.
     public static func orientation(_ orientation: PhotoOrientation?) -> MarkChange {
-        MarkChange(orientation: .set(orientation))
+        MarkChange(orientation: .set(orientation.map(XMPOrientation.oriented) ?? .unset))
     }
 
     /// Whether the request names no field at all; an empty change writes nothing.

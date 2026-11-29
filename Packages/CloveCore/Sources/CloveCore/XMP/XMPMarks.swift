@@ -92,6 +92,15 @@ public enum XMPOrientation: Hashable, Sendable {
         guard case .external(let value) = self else { return nil }
         return value
     }
+
+    /// The integer value to serialize (`1...8` or external integer), or `nil` when unset.
+    var rawIntegerValue: Int? {
+        switch self {
+        case .unset: nil
+        case .oriented(let orientation): orientation.rawValue
+        case .external(let value): value
+        }
+    }
 }
 
 /// A rating exactly as a packet holds it.
