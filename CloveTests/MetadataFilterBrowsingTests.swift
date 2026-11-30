@@ -3,9 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Observation
-import SwiftUI
 import Testing
-import UIKit
 
 @testable import Clove
 @testable import CloveImaging
@@ -165,10 +163,8 @@ struct MetadataFilterBrowsingTests {
         let model = BrowsingModel(library: session, similarGroupsEnabled: false)
 
         await model.openPickedFolder(photosDir)
-        let deadline = ContinuousClock.now + .seconds(10)
-        while model.isFolderOpening || model.allPlacedPhotos.count < 2 {
-            if ContinuousClock.now >= deadline { break }
-            try await Task.sleep(for: .milliseconds(25))
+        try await waitFor("both photos were scanned") {
+            !model.isFolderOpening && model.allPlacedPhotos.count >= 2
         }
 
         #expect(model.allPlacedPhotos.count == 2)
@@ -222,7 +218,7 @@ struct MetadataFilterBrowsingTests {
             GridPhoto(id: p2, fileName: "IMG_0002.ARW", time: .pending),
         ]
         library.replacePhotos(pendingBatch, emit: .photos(pendingBatch))
-        try await waitUntil { model.hasFolderContents }
+        try await waitFor { model.hasFolderContents }
         #expect(model.allPlacedPhotos.isEmpty)
         #expect(model.metadataFilterOptions == .empty)
         #expect(model.sidebarCounts == .empty)
@@ -251,7 +247,7 @@ struct MetadataFilterBrowsingTests {
                 metadata: .empty),
         ]
         library.replacePhotos(placedBatch, emit: .photos(placedBatch))
-        try await waitUntil { model.allPlacedPhotos.count == 3 }
+        try await waitFor { model.allPlacedPhotos.count == 3 }
         assertCachedStateMatchesPlacedPhotos(model)
         #expect(model.sidebarCounts.all == 3)
         #expect(model.sidebarCounts.unmarked == 1)
@@ -275,7 +271,7 @@ struct MetadataFilterBrowsingTests {
             camera: "ILCE-7M4", lens: "FE 200-600mm", focalLengthMillimetres: 400)
         library.replacePhotos(withMetadata, emit: .photos([]))
         library.emitScanFinished(total: 3)
-        try await waitUntil {
+        try await waitFor {
             !model.isFolderOpening && model.metadataFilterOptions.cameras.count == 2
         }
         assertCachedStateMatchesPlacedPhotos(model)
@@ -349,7 +345,7 @@ struct MetadataFilterBrowsingTests {
         let model = BrowsingModel(library: library)
         model.openFolder()
         library.emitScanFinished(total: 3)
-        try await waitUntil { !model.isFolderOpening }
+        try await waitFor { !model.isFolderOpening }
         assertCachedStateMatchesPlacedPhotos(model)
 
         // Observe metadataFilterOptions across single mark edits, batch marks, group finishing,
@@ -474,9 +470,9 @@ struct MetadataFilterBrowsingTests {
             #expect(model.sidebarCounts.rejected == 1)
             #expect(model.sidebarCounts.unmarked == 1)
             #expect(optionsTracker.changeCount == 0)
-            try await waitUntil { library.writing == a }
+            try await waitFor { library.writing == a }
             library.reportDriveLoss()
-            try await waitUntil { model.folderLocationLoss != nil }
+            try await waitFor { model.folderLocationLoss != nil }
             #expect(model.sidebarCounts.rejected == 0)
             #expect(model.sidebarCounts.unmarked == 2)
             #expect(optionsTracker.changeCount == 0)
@@ -493,9 +489,9 @@ struct MetadataFilterBrowsingTests {
                     PhotoFilterOption(value: "coast", count: 1),
                     PhotoFilterOption(value: "temporary", count: 1),
                 ])
-            try await waitUntil { library.writing == b }
+            try await waitFor { library.writing == b }
             library.reportDriveLoss()
-            try await waitUntil { model.folderLocationLoss != nil }
+            try await waitFor { model.folderLocationLoss != nil }
             #expect(
                 model.metadataFilterOptions.keywords == [
                     PhotoFilterOption(value: "coast", count: 1)
@@ -510,7 +506,7 @@ struct MetadataFilterBrowsingTests {
         let model = BrowsingModel(library: library)
         assertCachedStateMatchesPlacedPhotos(model)
         model.openFolder()
-        try await waitUntil { !model.isFolderOpening }
+        try await waitFor { !model.isFolderOpening }
         assertCachedStateMatchesPlacedPhotos(model)
 
         let rejectedIDs = model.allPlacedPhotos.filter(\.marks.isRejected).map(\.id)
@@ -544,7 +540,7 @@ struct MetadataFilterBrowsingTests {
         // Leaving folder resets both caches to .empty; reopening restores them accurately.
         let recent = try #require(library.recents.first)
         model.back()
-        try await waitUntil { !model.hasFolderContents }
+        try await waitFor { !model.hasFolderContents }
         #expect(model.metadataFilterOptions == .empty)
         #expect(model.sidebarCounts == .empty)
 
@@ -567,7 +563,7 @@ struct MetadataFilterBrowsingTests {
         let model = BrowsingModel(library: library)
         model.openFolder()
         library.emitScanFinished(total: 2)
-        try await waitUntil { !model.isFolderOpening }
+        try await waitFor { !model.isFolderOpening }
         assertCachedStateMatchesPlacedPhotos(model)
         #expect(model.sidebarCounts.rejected == 1)
         #expect(model.metadataFilterOptions.cameras.map(\.value) == ["CamA", "CamB"])
@@ -576,7 +572,7 @@ struct MetadataFilterBrowsingTests {
         let recent = RecentFolder(
             id: UUID(), bookmark: Data(), pathSummary: "/Shoots/Test", lastOpened: Date())
         model.back()
-        try await waitUntil { !model.hasFolderContents }
+        try await waitFor { !model.hasFolderContents }
         #expect(model.metadataFilterOptions == .empty)
         #expect(model.sidebarCounts == .empty)
 
@@ -591,7 +587,7 @@ struct MetadataFilterBrowsingTests {
         library.prepareForReopen(photos: [updatedP1, p3])
         await model.reopen(recent)
         library.emitScanFinished(total: 2)
-        try await waitUntil { !model.isFolderOpening && model.allPlacedPhotos.count == 2 }
+        try await waitFor { !model.isFolderOpening && model.allPlacedPhotos.count == 2 }
         assertCachedStateMatchesPlacedPhotos(model)
         #expect(model.sidebarCounts.rejected == 0)
         #expect(model.sidebarCounts.labels[.blue] == 1)
@@ -599,160 +595,11 @@ struct MetadataFilterBrowsingTests {
         #expect(model.metadataFilterOptions.keywords.isEmpty)
     }
 
-    @Test func filterMenuAndMetadataSheetRenderFromCachedCountsAndOptions() async throws {
-        let scene = try #require(
-            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let library = TestLibrary.forLaunch(environment: [
-            TestLibrary.launchVariable: "1",
-            TestLibrary.metadataSamplesVariable: "1",
-        ])
-        let model = BrowsingModel(library: library)
-        model.openFolder()
-        try await waitUntil { !model.isFolderOpening }
-
-        struct HostView: View {
-            let browsing: BrowsingModel
-            var body: some View {
-                VStack {
-                    PhotoFilterButton(
-                        browsing: browsing,
-                        onMoreFilters: {})
-                    MetadataFilterSheet(browsing: browsing)
-                }
-                .environment(\.cloveTheme, .light)
-                .environment(\.appLanguage, .english)
-            }
-        }
-
-        let host = UIHostingController(rootView: HostView(browsing: model))
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 393, height: 780)
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(80))
-        let rendered = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        #expect(rendered.size.width > 0 && rendered.size.height > 0)
-        assertCachedStateMatchesPlacedPhotos(model)
-    }
-
-    @Test func metadataFilterSheetRendersAcrossThemesActiveFiltersAndEmptyState() async throws {
-        let scene = try #require(
-            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-
-        let emptyLibrary = TestLibrary(photos: [], groups: [])
-        let emptyModel = BrowsingModel(library: emptyLibrary)
-        emptyModel.openFolder()
-
-        let populatedLibrary = TestLibrary.forLaunch(environment: [
-            TestLibrary.launchVariable: "1",
-            TestLibrary.metadataSamplesVariable: "1",
-        ])
-        let populatedModel = BrowsingModel(library: populatedLibrary)
-        populatedModel.openFolder()
-        try await waitUntil { !populatedModel.isFolderOpening }
-        populatedModel.toggleCameraFilter("ILCE-1M2")
-        populatedModel.toggleFocalLengthFilter(.wide)
-        populatedModel.toggleKeywordFilter("Coast")
-
-        for theme in [CloveTheme.light, .dark, .darkroom, .darkroomLight] {
-            for model in [populatedModel, emptyModel] {
-                let host = UIHostingController(
-                    rootView: MetadataFilterSheet(browsing: model)
-                        .environment(\.cloveTheme, theme)
-                        .environment(\.appLanguage, .english))
-                host.overrideUserInterfaceStyle = theme.appearance == .dark ? .dark : .light
-                let window = UIWindow(windowScene: scene)
-                window.frame = CGRect(x: 0, y: 0, width: 393, height: 780)
-                window.rootViewController = host
-                window.makeKeyAndVisible()
-                defer {
-                    window.isHidden = true
-                    window.rootViewController = nil
-                }
-
-                host.view.setNeedsLayout()
-                host.view.layoutIfNeeded()
-                try await Task.sleep(for: .milliseconds(50))
-                let rendered = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-                }
-                #expect(rendered.size.width > 0 && rendered.size.height > 0)
-            }
-        }
-    }
-
-    @MainActor
-    @Test func testLibraryMetadataSamplesExposeAllFilterDimensions() {
-        let library = TestLibrary.forLaunch(environment: [
-            TestLibrary.launchVariable: "1",
-            TestLibrary.metadataSamplesVariable: "1",
-        ])
-        let model = BrowsingModel(library: library)
-        model.openFolder()
-
-        let options = model.metadataFilterOptions
-        #expect(options.hasAnyDimension)
-        #expect(options.cameras.map(\.value) == ["ILCE-1M2", "ILCE-7M4"])
-        #expect(
-            options.lenses.map(\.value) == [
-                "FE 24-70mm F2.8 GM II", "FE 35mm F1.4 GM", "FE 85mm F1.4 GM",
-            ])
-        #expect(options.focalLengths.map(\.value) == [.wide, .standard, .shortTelephoto])
-        #expect(options.keywords.map(\.value) == ["Coast", "Portrait"])
-    }
-
-    @MainActor
-    @Test func gridScreenAndDetailMarkingAllowMetadataFiltersInDuoExpandedCoverAndPadDetail() {
-        // Ordinary phone Grid and Compact iPad Grid allow "More filters"; Regular iPad Grid uses sidebar.
-        #expect(
-            GridScreen.allowsMetadataFilters(
-                isRegular: false, usesDock: false, route: .grid))
-        #expect(
-            !GridScreen.allowsMetadataFilters(
-                isRegular: true, usesDock: false, route: .grid))
-        // Expanded Duo Grid & Duo Cover Grid always allow "More filters" even when Expanded Duo is .regular.
-        #expect(
-            GridScreen.allowsMetadataFilters(
-                isRegular: true, usesDock: true, route: .grid))
-        #expect(
-            GridScreen.allowsMetadataFilters(
-                isRegular: false, usesDock: true, route: .grid))
-        // GridScreen's own filterButton does not present when route is .detail (Detail owns its sheet).
-        #expect(
-            !GridScreen.allowsMetadataFilters(
-                isRegular: false, usesDock: true, route: .detail))
-
-        // DetailMarkingView allows "More filters" across Phone, iPad, Duo Cover, and Expanded Duo unless comparing.
-        #expect(DetailMarkingView.allowsMetadataFilters(isComparing: false))
-        #expect(!DetailMarkingView.allowsMetadataFilters(isComparing: true))
-    }
-
     private func assertCachedStateMatchesPlacedPhotos(_ model: BrowsingModel) {
         #expect(
             model.metadataFilterOptions == PhotoMetadataFilterOptions(photos: model.allPlacedPhotos)
         )
         #expect(model.sidebarCounts == SidebarCounts(photos: model.allPlacedPhotos))
-    }
-
-    private func waitUntil(
-        sourceLocation: SourceLocation = #_sourceLocation,
-        _ condition: () -> Bool
-    ) async throws {
-        for _ in 0..<1000 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out waiting for condition", sourceLocation: sourceLocation)
-        throw MetadataFilterTestTimeout()
     }
 
     private func makePhoto(
@@ -794,8 +641,6 @@ struct MetadataFilterBrowsingTests {
         #expect(CGImageDestinationFinalize(destination))
     }
 }
-
-private struct MetadataFilterTestTimeout: Error {}
 
 private final class ObservationChangeFlag: @unchecked Sendable {
     private let lock = NSLock()

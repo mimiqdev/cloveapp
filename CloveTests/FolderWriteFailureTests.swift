@@ -24,14 +24,14 @@ struct FolderWriteFailureTests {
         let library = FolderLibrarySession(stores: Task { stores }, similarGroupsEnabled: { false })
         let model = BrowsingModel(library: library)
         await model.openPickedFolder(photos)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 1 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 1 }
         let photo = try #require(model.photos.first?.id)
         #expect(model.shownMarks(for: photo).rating == two)
         try FileManager.default.moveItem(at: photos, to: hidden)
         model.apply(.rating(.rejected), to: photo)
         #expect(model.shownMarks(for: photo).isRejected)
         await model.drainActions()
-        try await waitUntil { model.folderLocationLoss != nil }
+        try await waitFor { model.folderLocationLoss != nil }
         #expect(!model.canMark)
         #expect(model.shownMarks(for: photo).rating == two)
         #expect(model.failureToastMessage == nil)
@@ -43,7 +43,7 @@ struct FolderWriteFailureTests {
         let four = try #require(Rating(rawValue: 4))
         try XMPCodec().write(.rating(four), into: writesBefore).write(to: sidecar)
         await model.reopenOpenFolder()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 1 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 1 }
         #expect(model.canMark)
         #expect(model.shownMarks(for: photo).rating == four)
         #expect(model.shownMarks(for: photo).label.isClear)
@@ -66,7 +66,7 @@ struct FolderWriteFailureTests {
         let library = FolderLibrarySession(stores: Task { stores }, similarGroupsEnabled: { false })
         let model = BrowsingModel(library: library)
         await model.openPickedFolder(photos)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 1 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 1 }
         let photo = try #require(model.photos.first?.id)
         #expect(library.scannedSet(for: photo)?.sidecar == .absent)
         let three = try #require(Rating(rawValue: 3))
@@ -111,7 +111,7 @@ struct FolderWriteFailureTests {
         let library = FolderLibrarySession(stores: Task { stores }, similarGroupsEnabled: { false })
         let model = BrowsingModel(library: library)
         await model.openPickedFolder(photos)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 1 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 1 }
         let photo = try #require(model.photos.first?.id)
         #expect(model.shownMarks(for: photo).rating == three)
         try FileManager.default.removeItem(at: sidecar)
@@ -123,14 +123,14 @@ struct FolderWriteFailureTests {
         #expect(model.failureToastBurst == 1)
         try FileManager.default.removeItem(at: sidecar)
         try await library.rereadMarks(for: [photo])
-        try await waitUntil { model.shownMarks(for: photo) == PhotoMarks() }
+        try await waitFor { model.shownMarks(for: photo) == PhotoMarks() }
         model.dismissFailureToast()
         try FileManager.default.createDirectory(at: sidecar, withIntermediateDirectories: false)
         try Data("photo".utf8).write(to: photos.appendingPathComponent("other.ARW"))
         try XMPCodec().write(.rating(three), into: nil).write(
             to: photos.appendingPathComponent("other.xmp"))
         await model.reopenOpenFolder()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 2 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 2 }
         let other = try #require(model.photos.first { $0.id.stem == "other" }?.id)
         #expect(model.shownMarks(for: other).rating == three)
         #expect(model.failureToastMessage == BrowsingModel.readFailureToastMessage)
@@ -179,7 +179,7 @@ struct FolderWriteFailureTests {
         let library = FolderLibrarySession(stores: Task { stores }, similarGroupsEnabled: { false })
         let model = BrowsingModel(library: library)
         await model.openPickedFolder(photos)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 3 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 3 }
 
         let before = try #require(model.photos.first { $0.id.stem == "a_before" }?.id)
         let unreadable = try #require(model.photos.first { $0.id.stem == "b_unreadable" }?.id)
@@ -235,7 +235,7 @@ struct FolderWriteFailureTests {
         let library = FolderLibrarySession(stores: Task { stores }, similarGroupsEnabled: { false })
         let model = BrowsingModel(library: library)
         await model.openPickedFolder(photos)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 2 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 2 }
 
         let unreadable = try #require(model.photos.first { $0.id.stem == "a_unreadable" }?.id)
         let healthy = try #require(model.photos.first { $0.id.stem == "b_healthy" }?.id)
@@ -262,21 +262,11 @@ struct FolderWriteFailureTests {
             rating: five,
             label: ColourLabel(colour: .purple),
             keywords: ["summit", "ridge"])
-        try await waitUntil { model.shownMarks(for: healthy) == expectedHealthyMarks }
+        try await waitFor { model.shownMarks(for: healthy) == expectedHealthyMarks }
         #expect(model.shownMarks(for: unreadable) == expectedUnreadableMarks)
         await library.closeFolder()
     }
-
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<1000 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        throw FolderWriteWaitFailure()
-    }
 }
-
-private struct FolderWriteWaitFailure: Error {}
 
 private final class FolderWriteFileSystem: MarkWriteFileSystem, @unchecked Sendable {
     private let backing = FoundationMarkWriteFileSystem()

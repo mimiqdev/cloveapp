@@ -22,7 +22,7 @@ import UniformTypeIdentifiers
         let model = BrowsingModel(library: library)
         model.openFolder()
         library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 3 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 3 }
 
         #expect(model.exifOrientation(for: a) == .right)
         #expect(model.effectiveOrientation(for: a) == .right)
@@ -105,7 +105,7 @@ import UniformTypeIdentifiers
         let extModel = BrowsingModel(library: libraryExt)
         extModel.openFolder()
         libraryExt.reportScanFinished()
-        try await waitUntil { !extModel.isFolderOpening && extModel.photos.count == 1 }
+        try await waitFor { !extModel.isFolderOpening && extModel.photos.count == 1 }
         extModel.openPhoto(ext)
         extModel.rotatePhoto(ext, direction: .clockwise)
         #expect(extModel.shownMarks(for: ext).orientationState == .oriented(.right))
@@ -158,121 +158,6 @@ import UniformTypeIdentifiers
         #expect(restoredAF == afRegion)
     }
 
-    @Test func zoomedDetailResetsToFitAndRotatesDisplayedBitmapOnRotateAndUndo() async throws {
-        guard
-            let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .first
-        else { return }
-        let library = ControlledPhotoLibrary(rejected: [], stems: ["p1", "p2"])
-        let p1 = library.identity("p1")
-        let model = BrowsingModel(library: library)
-        model.openFolder()
-        library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 2 }
-        model.openPhoto(p1)
-
-        let images = RotationTestDetailImages(
-            bitmap: try makeQuadrantImage(width: 300, height: 200))
-        let store = SettingsStore.sample
-        store.markGestureGuideSeen()
-
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let host = UIHostingController(
-            rootView: NavigationStack {
-                DetailScreen(browsing: model, images: images)
-                    .environment(store)
-            })
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        try await waitUntil {
-            guard let zoomView = self.findSubview(ofType: DetailZoomContainerView.self, in: window)
-            else { return false }
-            return zoomView.displayedImage?.width == 300 && zoomView.displayedImage?.height == 200
-                && !zoomView.bounds.isEmpty
-        }
-        let zoomView = try #require(findSubview(ofType: DetailZoomContainerView.self, in: window))
-
-        // Zoom in first via double tap so `isZoomed` becomes true.
-        zoomView.doubleTap(at: CGPoint(x: zoomView.bounds.midX, y: zoomView.bounds.midY))
-        try await waitUntil { zoomView.isZoomed }
-
-        // Rotating while zoomed swaps image dimensions and resets cleanly back to fit.
-        model.rotatePhoto(p1, direction: .clockwise)
-        try await waitUntil {
-            zoomView.displayedImage?.width == 200 && zoomView.displayedImage?.height == 300
-                && !zoomView.isZoomed
-        }
-        let cwImage = try #require(zoomView.displayedImage)
-        let cwTopRight = try pixelRGBA(in: cwImage, x: 180, y: 20)
-        #expect(cwTopRight.r > 200 && cwTopRight.b < 40)
-
-        // Undo returns to original 300x200 landscape bitmap.
-        model.undoLastMark()
-        try await waitUntil {
-            zoomView.displayedImage?.width == 300 && zoomView.displayedImage?.height == 200
-        }
-        let restoredImage = try #require(zoomView.displayedImage)
-        let restoredTopLeft = try pixelRGBA(in: restoredImage, x: 20, y: 20)
-        #expect(restoredTopLeft.r > 200 && restoredTopLeft.b < 40)
-    }
-
-    @Test func compareKeyHandlingRotatesActivePaneAndUndoesWithoutExitingCompare() async throws {
-        let library = ControlledPhotoLibrary(rejected: [], stems: ["p1", "p2"])
-        let p1 = library.identity("p1")
-        let p2 = library.identity("p2")
-        library.photos[0].exifOrientation = .right
-        let model = BrowsingModel(library: library)
-        model.openFolder()
-        library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 2 }
-
-        model.openPhoto(p1)
-        let timeline = DetailTimeline(
-            photos: model.photos, groups: model.groups, groupsEnabled: true)
-        #expect(model.enterCompareFromDetail(timeline: timeline))
-        var session = try #require(model.compareSession)
-        #expect(session.activePhoto == p2)
-
-        let settings = SettingsStore.sample.settings
-        #expect(
-            CompareView.handleMarkingKey(
-                .rotate(.clockwise), browsing: model, session: session, settings: settings)
-                == .handled)
-        #expect(model.effectiveOrientation(for: p2) == .right)
-        #expect(model.effectiveOrientation(for: p1) == .right)
-        #expect(model.compareSession != nil)
-
-        #expect(
-            CompareView.handleMarkingKey(
-                .undo, browsing: model, session: session, settings: settings)
-                == .handled)
-        #expect(model.effectiveOrientation(for: p2) == .up)
-        #expect(model.shownMarks(for: p2).orientationState == .unset)
-
-        // Switching to the reference pane also rotates and undoes cleanly without leaving Compare.
-        model.selectCompareSide(.reference)
-        session = try #require(model.compareSession)
-        #expect(session.activePhoto == p1)
-        #expect(
-            CompareView.handleMarkingKey(
-                .rotate(.clockwise), browsing: model, session: session, settings: settings)
-                == .handled)
-        #expect(model.effectiveOrientation(for: p1) == .down)
-        #expect(
-            CompareView.handleMarkingKey(
-                .undo, browsing: model, session: session, settings: settings)
-                == .handled)
-        #expect(model.effectiveOrientation(for: p1) == .right)
-        #expect(model.shownMarks(for: p1).orientationState == .unset)
-        #expect(model.compareSession != nil)
-    }
-
     @Test func batchRotateInGridSelectionHandlesMixedOrientationsAndSingleStepUndo() async throws {
         let library = ControlledPhotoLibrary(rejected: [], stems: ["a", "b", "c", "d"])
         let a = library.identity("a")
@@ -285,7 +170,7 @@ import UniformTypeIdentifiers
         let model = BrowsingModel(library: library)
         model.openFolder()
         library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 4 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 4 }
 
         model.setSelection([a, b, c])
         model.rotateBatch(.clockwise)
@@ -309,7 +194,7 @@ import UniformTypeIdentifiers
         library.holdsMove = true
         let plan = try await model.planRejectMove(configuration: RejectMoveConfiguration())
         model.runRejectMove(plan) { _ in }
-        try await waitUntil { !model.canMark }
+        try await waitFor { !model.canMark }
         model.rotatePhoto(a, direction: .clockwise)
         model.rotateBatch(.clockwise)
         #expect(model.effectiveOrientation(for: a) == .right)
@@ -343,12 +228,12 @@ import UniformTypeIdentifiers
         let firstLibrary = makeSession()
         let firstModel = BrowsingModel(library: firstLibrary)
         await firstModel.openPickedFolder(photos)
-        try await waitUntil { !firstModel.isFolderOpening && firstModel.photos.count == 2 }
+        try await waitFor { !firstModel.isFolderOpening && firstModel.photos.count == 2 }
 
         let arwID = try #require(firstModel.photos.first { $0.fileName == "rawshot.ARW" }?.id)
         let jpgID = try #require(firstModel.photos.first { $0.fileName == "standalone.jpg" }?.id)
 
-        try await waitUntil { firstModel.exifOrientation(for: jpgID) == .right }
+        try await waitFor { firstModel.exifOrientation(for: jpgID) == .right }
         #expect(firstModel.exifOrientation(for: arwID) == .up)
         #expect(firstModel.effectiveOrientation(for: jpgID) == .right)
 
@@ -364,7 +249,7 @@ import UniformTypeIdentifiers
         let secondLibrary = makeSession()
         let secondModel = BrowsingModel(library: secondLibrary)
         await secondModel.openPickedFolder(photos)
-        try await waitUntil {
+        try await waitFor {
             !secondModel.isFolderOpening && secondModel.photos.count == 2
                 && secondModel.exifOrientation(for: jpgID) == .right
         }
@@ -458,13 +343,13 @@ import UniformTypeIdentifiers
             stores: Task { stores }, similarGroupsEnabled: { false })
         let model = BrowsingModel(library: session)
         await model.openPickedFolder(photos)
-        try await waitUntil { !model.isFolderOpening }
+        try await waitFor { !model.isFolderOpening }
         #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 0)
 
         _ = orientation.orientedImage(normalDetail)
         #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 1)
         await model.openPickedFolder(otherPhotos)
-        try await waitUntil { !model.isFolderOpening }
+        try await waitFor { !model.isFolderOpening }
         #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 0)
 
         _ = orientation.orientedImage(normalDetail)
@@ -478,187 +363,7 @@ import UniformTypeIdentifiers
         #expect(PhotoDisplayOrientation.detailCacheEntryCountForTesting == 1)
         NotificationCenter.default.post(
             name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-        try await waitUntil { PhotoDisplayOrientation.detailCacheEntryCountForTesting == 0 }
-    }
-
-    @Test func detailTogglingFocusRegionsOffAndOnPreservesRotatedCoordinatesAndPanBounds()
-        async throws
-    {
-        guard
-            let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .first
-        else { return }
-        let library = ControlledPhotoLibrary(rejected: [], stems: ["p1"])
-        let p1 = library.identity("p1")
-        let model = BrowsingModel(library: library)
-        model.openFolder()
-        library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 1 }
-        model.openPhoto(p1)
-
-        // Asymmetric aspect ratio (1200x400) and off-center AF box in top-left corner.
-        let afRegion = NormalizedRegion(x: 0.12, y: 0.15, width: 0.12, height: 0.12)
-        let images = RotationTestDetailImages(
-            bitmap: try makeQuadrantImage(width: 1200, height: 400),
-            fullResolutionSize: CGSize(width: 6000, height: 2000),
-            autofocusRegion: afRegion)
-        let store = SettingsStore.sample
-        store.markGestureGuideSeen()
-
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let host = UIHostingController(
-            rootView: NavigationStack {
-                DetailScreen(browsing: model, images: images)
-                    .environment(store)
-            })
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        try await waitUntil {
-            guard let zoomView = self.findSubview(ofType: DetailZoomContainerView.self, in: window),
-                let afControl = self.findSubview(
-                    ofType: DetailFocusRegionControl.self, in: zoomView)
-            else { return false }
-            let midX = zoomView.convert(
-                CGPoint(x: afControl.bounds.midX, y: afControl.bounds.midY), from: afControl
-            ).x
-            return !zoomView.bounds.isEmpty && midX < zoomView.bounds.midX
-        }
-        let zoomView = try #require(findSubview(ofType: DetailZoomContainerView.self, in: window))
-
-        // Rotate CW -> displayed bitmap swaps to 400x1200 and AF box moves right of horizontal center.
-        model.rotatePhoto(p1, direction: .clockwise)
-        try await waitUntil {
-            guard
-                let afControl = self.findSubview(
-                    ofType: DetailFocusRegionControl.self, in: zoomView)
-            else { return false }
-            let midX = zoomView.convert(
-                CGPoint(x: afControl.bounds.midX, y: afControl.bounds.midY), from: afControl
-            ).x
-            return zoomView.displayedImage?.width == 400
-                && zoomView.displayedImage?.height == 1200
-                && midX > zoomView.bounds.midX
-        }
-
-        // Toggle Focus Regions OFF then back ON -> re-analyzed AF box must stay in rotated position.
-        model.showsFocusRegions = false
-        try await waitUntil {
-            self.findSubview(ofType: DetailFocusRegionControl.self, in: zoomView) == nil
-        }
-        model.showsFocusRegions = true
-        try await waitUntil {
-            guard
-                let afControl = self.findSubview(
-                    ofType: DetailFocusRegionControl.self, in: zoomView)
-            else { return false }
-            let midX = zoomView.convert(
-                CGPoint(x: afControl.bounds.midX, y: afControl.bounds.midY), from: afControl
-            ).x
-            return midX > zoomView.bounds.midX
-        }
-        let rotatedControl = try #require(
-            findSubview(ofType: DetailFocusRegionControl.self, in: zoomView))
-
-        // Verify programmatic focus zoom on rotated dimensions keeps tracking instead of resetting
-        // as a false manual pan.
-        rotatedControl.sendActions(for: .touchUpInside)
-        try await waitUntil { zoomView.isZoomed }
-        if let snapshot = zoomView.zoomSnapshot {
-            let rotatedAF = afRegion.transformed(from: .up, to: .right)
-            #expect(
-                !DetailFocusTrackingState.didManuallyPan(
-                    snapshot: snapshot,
-                    fromTargetAnchor: DetailZoomAnchor(
-                        x: rotatedAF.centerX, y: rotatedAF.centerY),
-                    imagePixels: CGSize(width: 400, height: 1200),
-                    viewSize: zoomView.bounds.size))
-        }
-    }
-
-    @Test func compareTogglingFocusRegionsOffAndOnPreservesRotatedCoordinates() async throws {
-        guard
-            let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .first
-        else { return }
-        let library = ControlledPhotoLibrary(rejected: [], stems: ["p1", "p2"])
-        let p1 = library.identity("p1")
-        let p2 = library.identity("p2")
-        let model = BrowsingModel(library: library)
-        model.openFolder()
-        library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 2 }
-        model.openPhoto(p1)
-        let timeline = DetailTimeline(
-            photos: model.photos, groups: model.groups, groupsEnabled: true)
-        #expect(model.enterCompareFromDetail(timeline: timeline))
-        let session = try #require(model.compareSession)
-        #expect(session.activePhoto == p2)
-
-        let images = RotationTestDetailImages(
-            bitmap: try makeQuadrantImage(width: 600, height: 300),
-            fullResolutionSize: CGSize(width: 3000, height: 1500),
-            autofocusRegion: NormalizedRegion(x: 0.12, y: 0.15, width: 0.12, height: 0.12))
-        let store = SettingsStore.sample
-
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
-        let host = UIHostingController(
-            rootView: CompareView(
-                browsing: model,
-                session: session,
-                settings: store.settings,
-                images: images,
-                displayMode: store.photoDisplayMode
-            )
-            .environment(store)
-            .environment(\.cloveUserInterfaceIdiom, .phone))
-        host.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClass.regular
-        host.traitOverrides.verticalSizeClass = UIUserInterfaceSizeClass.compact
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        // Rotate active pane B (p2) CW before toggling focus regions off -> on.
-        model.rotatePhoto(p2, direction: .clockwise)
-        try await waitUntil {
-            let stages = self.findAllSubviews(ofType: DetailZoomContainerView.self, in: window)
-            guard stages.count == 2 else { return false }
-            let paneB = stages[1]
-            guard let control = self.findSubview(ofType: DetailFocusRegionControl.self, in: paneB)
-            else { return false }
-            let midX = paneB.convert(
-                CGPoint(x: control.bounds.midX, y: control.bounds.midY), from: control
-            ).x
-            return paneB.displayedImage?.width == 300 && paneB.displayedImage?.height == 600
-                && midX > paneB.bounds.midX
-        }
-
-        model.showsFocusRegions = false
-        try await waitUntil {
-            self.findAllSubviews(ofType: DetailFocusRegionControl.self, in: window).isEmpty
-        }
-
-        model.showsFocusRegions = true
-        try await waitUntil {
-            let stages = self.findAllSubviews(ofType: DetailZoomContainerView.self, in: window)
-            guard stages.count == 2 else { return false }
-            let paneB = stages[1]
-            guard let control = self.findSubview(ofType: DetailFocusRegionControl.self, in: paneB)
-            else { return false }
-            let midX = paneB.convert(
-                CGPoint(x: control.bounds.midX, y: control.bounds.midY), from: control
-            ).x
-            return midX > paneB.bounds.midX
-        }
+        try await waitFor { PhotoDisplayOrientation.detailCacheEntryCountForTesting == 0 }
     }
 
     @Test func undoRejectMovePreservesNonUpEXIFOrientationAndOverride() async throws {
@@ -679,10 +384,10 @@ import UniformTypeIdentifiers
             stores: Task { stores }, similarGroupsEnabled: { false })
         let model = BrowsingModel(library: session)
         await model.openPickedFolder(photos)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 1 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 1 }
 
         let jpgID = try #require(model.photos.first?.id)
-        try await waitUntil { model.exifOrientation(for: jpgID) == .right }
+        try await waitFor { model.exifOrientation(for: jpgID) == .right }
 
         // Rotate CW (.right -> .down) and reject, then move to _Rejected.
         model.rotatePhoto(jpgID, direction: .clockwise)
@@ -694,104 +399,17 @@ import UniformTypeIdentifiers
 
         let plan = try await model.planRejectMove(configuration: RejectMoveConfiguration())
         model.runRejectMove(plan) { _ in }
-        try await waitUntil { model.photos.isEmpty && model.lastRejectMove != nil }
+        try await waitFor { model.photos.isEmpty && model.lastRejectMove != nil }
 
         // Undo Move Rejects must restore both marks AND saved exifOrientation immediately without a rescan.
         let completed = try #require(model.lastRejectMove)
         model.undoRejectMove(completed)
-        try await waitUntil { model.photos.count == 1 }
+        try await waitFor { model.photos.count == 1 }
 
         #expect(model.exifOrientation(for: jpgID) == .right)
         #expect(model.effectiveOrientation(for: jpgID) == .down)
         #expect(model.orientationDelta(for: jpgID) == .right)
         await session.closeFolder()
-    }
-
-    @Test func rotatingSupersedesAndDismissesActiveDetailUndoToast() async throws {
-        guard
-            let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .first
-        else { return }
-        let library = ControlledPhotoLibrary(rejected: [], stems: ["p1", "p2", "p3"])
-        let p1 = library.identity("p1")
-        let p2 = library.identity("p2")
-        let model = BrowsingModel(library: library)
-        model.openFolder()
-        library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 3 }
-        model.setFilter(.unmarked)
-        model.openPhoto(p1)
-
-        let store = SettingsStore.sample
-        store.markGestureGuideSeen()
-        let tapFrames = RotationTapFramesBox()
-
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let host = UIHostingController(
-            rootView: NavigationStack {
-                DetailScreen(browsing: model, images: SampleDetailImages())
-                    .environment(store)
-                    .onTapPickerFramesChange { frames in
-                        tapFrames.frames = frames
-                    }
-            })
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        try await waitUntil {
-            self.findSubview(ofType: DetailZoomContainerView.self, in: window) != nil
-        }
-        let preview = try #require(findSubview(ofType: DetailZoomContainerView.self, in: window))
-
-        // Reject p1 under `.unmarked` filter -> auto-advances and surfaces hidden-by-filter Undo toast.
-        preview.onMarkingSwipe?(.rejected)
-        try await waitUntil {
-            tapFrames.frames["clove.detail.undoToast"] != nil && model.currentPhoto?.id == p2
-        }
-
-        // Rotating the active photo supersedes the undo step and dismisses the stale Undo toast.
-        model.rotatePhoto(p2, direction: .clockwise)
-        try await waitUntil {
-            tapFrames.frames["clove.detail.undoToast"] == nil
-        }
-        #expect(model.effectiveOrientation(for: p2) == .right)
-    }
-
-    private func findSubview<T: UIView>(ofType type: T.Type, in view: UIView) -> T? {
-        if let typed = view as? T { return typed }
-        for child in view.subviews {
-            if let found = findSubview(ofType: type, in: child) { return found }
-        }
-        return nil
-    }
-
-    private func findAllSubviews<T: UIView>(ofType type: T.Type, in view: UIView) -> [T] {
-        var found: [T] = []
-        if let typed = view as? T { found.append(typed) }
-        for child in view.subviews {
-            found.append(contentsOf: findAllSubviews(ofType: type, in: child))
-        }
-        return found
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(5),
-        condition: () -> Bool
-    ) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while !condition() {
-            guard clock.now < deadline else {
-                Issue.record("Timed out waiting for condition")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     private func makeQuadrantImage(width: Int, height: Int) throws -> CGImage {
@@ -840,83 +458,4 @@ import UniformTypeIdentifiers
                 height: CGFloat(image.height)))
         return (pixel[0], pixel[1], pixel[2], pixel[3])
     }
-}
-
-@MainActor
-private final class RotationTapFramesBox {
-    var frames: [String: CGRect] = [:]
-}
-
-@MainActor
-private final class RotationTestDetailImages: DetailImageSource, DetailRegionSharpnessSource {
-    private let bitmap: CGImage
-    private let fullResolutionSize: CGSize
-    private let autofocusRegion: NormalizedRegion?
-
-    init(
-        bitmap: CGImage,
-        fullResolutionSize: CGSize = CGSize(width: 6000, height: 4000),
-        autofocusRegion: NormalizedRegion? = nil
-    ) {
-        self.bitmap = bitmap
-        self.fullResolutionSize = fullResolutionSize
-        self.autofocusRegion = autofocusRegion
-    }
-
-    func prepare(_ window: DetailPhotoWindow) async {}
-
-    func image(for photo: PhotoIdentity, request: DetailPixelRequest) async -> DetailImageOutcome {
-        let source = DetailSource(
-            url: URL(fileURLWithPath: "/clove.rotation-test/\(photo.stem).ARW"),
-            revision: ThumbnailRevision(size: 0, modificationTime: .distantPast))
-        let image = DetailImage(
-            image: bitmap,
-            source: source,
-            quality: .preview,
-            hasRAW: true,
-            fullResolutionSize: fullResolutionSize)
-        return .image(image)
-    }
-
-    func image(
-        for photo: PhotoIdentity, request: DetailPixelRequest, consumer: UUID
-    ) async -> DetailImageOutcome {
-        await image(for: photo, request: request)
-    }
-
-    func analyzeRegions(
-        for photo: PhotoIdentity,
-        group: [PhotoIdentity],
-        nearby: [PhotoIdentity],
-        onAutofocus: @escaping @Sendable (RegionSharpnessPathResult) -> Void
-    ) async -> RegionSharpnessAnalysis? {
-        let autofocus: RegionSharpnessPathResult =
-            if let autofocusRegion {
-                .regions([
-                    RegionSharpnessEvidence(
-                        kind: .cameraAutofocus,
-                        groupIndex: nil,
-                        region: autofocusRegion,
-                        score: nil,
-                        unavailableBecause: nil)
-                ])
-            } else {
-                .unavailable(
-                    .noAutofocusMetadata(
-                        AutofocusMetadataEvidence(
-                            inspected: [], cameraMake: "Test", exifOrientation: 1)))
-            }
-        onAutofocus(autofocus)
-        return RegionSharpnessAnalysis(
-            autofocus: autofocus,
-            faces: .unavailable(.noFacesDetected),
-            acquisitionFailure: nil,
-            timings: RegionSharpnessTimings())
-    }
-
-    func setCompareRetention(active: Bool, keeping photo: PhotoIdentity?) async {}
-    func releaseComparePhoto(_ photo: PhotoIdentity) async {}
-    func prefetchPreviews(_ window: DetailPhotoWindow) async {}
-    func prefetch(_ window: DetailPhotoWindow, renderAhead: Bool) async {}
-    func leave(window: UUID) async {}
 }

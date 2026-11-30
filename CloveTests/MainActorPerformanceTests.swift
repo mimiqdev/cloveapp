@@ -63,7 +63,7 @@ struct MainActorPerformanceTests {
             gridPhoto(folder: library.folder, stem: "p05", seconds: nil),
         ]
         library.emitScanBatch(batch1)
-        try await waitUntil { model.allPlacedPhotos.count == 3 }
+        try await waitFor { model.allPlacedPhotos.count == 3 }
         assertMatchesPhotoOrdering(model: model, source: library.photos)
 
         // Interleave earlier and later timestamps in a second scan batch.
@@ -76,7 +76,7 @@ struct MainActorPerformanceTests {
         ]
         library.emitScanBatch(batch2)
         library.emitScanFinished(total: 6)
-        try await waitUntil { !model.isFolderOpening && model.allPlacedPhotos.count == 6 }
+        try await waitFor { !model.isFolderOpening && model.allPlacedPhotos.count == 6 }
         assertMatchesPhotoOrdering(model: model, source: library.photos)
 
         // Mark-only edits preserve order and update filtered views cleanly.
@@ -102,7 +102,7 @@ struct MainActorPerformanceTests {
         let three = try #require(Rating(rawValue: 3))
         library.emitConfirmedMark(
             PhotoMarks(rating: three, label: ColourLabel(colour: .red)), for: p00)
-        try await waitUntil { model.shownMarks(for: p00).rating == three }
+        try await waitFor { model.shownMarks(for: p00).rating == three }
         model.setLabelFilter(.red)
         #expect(model.photos.map(\.id) == [p00])
         model.setFilter(.rejected)
@@ -115,7 +115,7 @@ struct MainActorPerformanceTests {
 
         // Removal reconciles allPlacedPhotos, ordering, and currentPhoto.
         library.removePhoto(p00)
-        try await waitUntil { model.allPlacedPhotos.count == 5 }
+        try await waitFor { model.allPlacedPhotos.count == 5 }
         assertMatchesPhotoOrdering(model: model, source: library.photos)
         #expect(model.state.currentPhoto == nil)
     }
@@ -433,17 +433,7 @@ struct MainActorPerformanceTests {
             id: PhotoIdentity(folderID: folder, relativeFolderPath: "", stem: stem),
             fileName: "\(stem).ARW", time: time, marks: marks)
     }
-
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<1000 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        throw MainActorPerformanceWaitError()
-    }
 }
-
-private struct MainActorPerformanceWaitError: Error {}
 
 private func writeJPEG(to url: URL, width: Int, height: Int, subjectArea: [Int]) throws {
     let context = CGContext(

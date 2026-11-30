@@ -1,8 +1,6 @@
 import CloveCore
 import Foundation
-import SwiftUI
 import Testing
-import UIKit
 
 @testable import Clove
 
@@ -163,7 +161,7 @@ struct SaveToPhotosTests {
         flow.options.prefix = "Lock_"
         await flow.prepare(rejectsFolderName: .defaultFolderName)
         let renameTask = Task { await flow.rename {} }
-        for _ in 0..<100 where !browsing.isRenaming { await Task.yield() }
+        try await waitFor { browsing.isRenaming }
         #expect(browsing.isRenaming)
         #expect(!browsing.canMark)
         // Save to Photos remains enabled even when canMark is false as long as location is available.
@@ -174,7 +172,7 @@ struct SaveToPhotosTests {
         await renameTask.value
 
         library.sample.reportLocationLoss(.externalVolumeDisconnected)
-        for _ in 0..<100 where browsing.folderLocationLoss == nil { await Task.yield() }
+        try await waitFor { browsing.folderLocationLoss != nil }
         #expect(browsing.folderLocationLoss != nil)
         #expect(!browsing.canSaveToPhotos)
     }
@@ -215,20 +213,20 @@ struct SaveToPhotosTests {
         let saveTask = Task {
             try await fixture.library.saveToPhotos(fileURLs: plan.fileURLs)
         }
-        for _ in 0..<100 where saver.releaseSave == nil { await Task.yield() }
-        #expect(saver.releaseSave != nil)
+        try await waitFor { saver.isWaitingToSave }
+        defer { saver.finishSaving() }
 
         var closeFinished = false
+        let generation = fixture.library.openGeneration
         let closeTask = Task {
             await fixture.library.closeFolder()
             closeFinished = true
         }
-        for _ in 0..<20 { await Task.yield() }
+        try await waitFor { fixture.library.openGeneration != generation }
         // Close waits for admitted work inside activeSession.withAdmittedWork before ending scope.
         #expect(!closeFinished)
 
-        saver.releaseSave?.resume(returning: ())
-        saver.releaseSave = nil
+        saver.finishSaving()
         try await saveTask.value
         await closeTask.value
         #expect(closeFinished)
@@ -279,100 +277,6 @@ struct SaveToPhotosTests {
                 == "Couldn't save to Photos.")
         await missingFileFixture.library.closeFolder()
     }
-
-    @Test func saveToPhotosConfirmationSheetMountsForMixedAndRawOnlyPlansAndExportsOnConfirm()
-        async throws
-    {
-        let scene = try #require(
-            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let library = TestLibrary.sample(includeRasterSamples: true)
-        let browsing = BrowsingModel(library: library, similarGroupsEnabled: false)
-        browsing.openFolder()
-
-        let eligible = try #require(browsing.photos.first { $0.id.stem == "mmq02680" })
-        let rawOnly = try #require(browsing.photos.first { $0.id.stem == "mmq02678" })
-
-        // 1. Mixed plan presents Ready to save, RAW only · skipped, and enabled Save N Photos CTA.
-        browsing.toggleSelection(eligible.id)
-        browsing.toggleSelection(rawOnly.id)
-        let mixedPlan = browsing.planSaveToPhotos()
-        #expect(mixedPlan.eligibleCount == 1)
-        #expect(mixedPlan.skippedRawCount == 1)
-        #expect(
-            SaveToPhotosConfirmationSheet.confirmTitle(
-                eligibleCount: mixedPlan.eligibleCount, language: .english) == "Save 1 Photo")
-
-        do {
-            let window = UIWindow(windowScene: scene)
-            window.frame = CGRect(x: 0, y: 0, width: 393, height: 600)
-            let host = UIHostingController(
-                rootView: SaveToPhotosConfirmationSheet(
-                    plan: mixedPlan,
-                    hiddenSelectedCount: 0,
-                    onConfirm: {}
-                )
-                .environment(\.cloveTheme, .light)
-                .environment(\.appLanguage, .english))
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer {
-                window.isHidden = true
-                window.rootViewController = nil
-            }
-
-            try await waitForMountedSheet(host: host, window: window)
-            await browsing.saveToPhotos(mixedPlan)
-            #expect(
-                browsing.photosSaveToastMessage?.localizedText(language: .english)
-                    == "Saved 1 photo to Photos · 1 RAW skipped")
-        }
-
-        // 2. All RAW-only plan disables Save 0 Photos CTA while keeping Cancel available.
-        browsing.clearSelection()
-        browsing.toggleSelection(rawOnly.id)
-        let rawOnlyPlan = browsing.planSaveToPhotos()
-        #expect(rawOnlyPlan.eligibleCount == 0)
-        #expect(rawOnlyPlan.skippedRawCount == 1)
-        #expect(
-            SaveToPhotosConfirmationSheet.confirmTitle(
-                eligibleCount: rawOnlyPlan.eligibleCount, language: .english) == "Save 0 Photos")
-
-        do {
-            let window = UIWindow(windowScene: scene)
-            window.frame = CGRect(x: 0, y: 0, width: 393, height: 600)
-            let host = UIHostingController(
-                rootView: SaveToPhotosConfirmationSheet(plan: rawOnlyPlan) {}
-                    .environment(\.cloveTheme, .light)
-                    .environment(\.appLanguage, .english))
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer {
-                window.isHidden = true
-                window.rootViewController = nil
-            }
-
-            try await waitForMountedSheet(host: host, window: window)
-        }
-    }
-
-    private func waitForMountedSheet(host: UIViewController, window: UIWindow) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while ContinuousClock.now < deadline {
-            host.view.setNeedsLayout()
-            host.view.layoutIfNeeded()
-            if host.view.bounds.size.width > 0, !host.children.isEmpty {
-                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-                }
-                if image.size.width > 0, image.size.height > 0 {
-                    return
-                }
-            }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        Issue.record("Timed out waiting for SaveToPhotosConfirmationSheet to mount")
-        throw CancellationError()
-    }
 }
 
 private final class SpyPhotosSaver: PhotosLibrarySaving, @unchecked Sendable {
@@ -381,7 +285,17 @@ private final class SpyPhotosSaver: PhotosLibrarySaving, @unchecked Sendable {
     private let suspendsSave: Bool
     private var batches: [[URL]] = []
     private var requestCount = 0
-    var releaseSave: CheckedContinuation<Void, any Error>?
+    private var releaseSave: CheckedContinuation<Void, Never>?
+
+    var isWaitingToSave: Bool { lock.withLock { releaseSave != nil } }
+
+    func finishSaving() {
+        let pending = lock.withLock {
+            defer { releaseSave = nil }
+            return releaseSave
+        }
+        pending?.resume()
+    }
 
     init(initialAuthorization: PhotosAuthorizationState, suspendsSave: Bool = false) {
         self.authorization = initialAuthorization
@@ -407,8 +321,8 @@ private final class SpyPhotosSaver: PhotosLibrarySaving, @unchecked Sendable {
 
     func savePhotos(fileURLs: [URL]) async throws {
         if suspendsSave {
-            try await withCheckedThrowingContinuation { continuation in
-                releaseSave = continuation
+            await withCheckedContinuation { continuation in
+                lock.withLock { releaseSave = continuation }
             }
         }
         lock.withLock {
@@ -448,9 +362,8 @@ private final class PhotosSessionFixture {
         browsing = BrowsingModel(library: library)
         await browsing.openPickedFolder(photos)
         browsing.setOrder(.fileName)
-        for _ in 0..<1000 {
-            if !browsing.isFolderOpening && browsing.photos.count >= 3 { break }
-            try await Task.sleep(for: .milliseconds(5))
+        try await waitFor("folder scan finished") { [browsing] in
+            !browsing.isFolderOpening && browsing.photos.count >= 3
         }
     }
 

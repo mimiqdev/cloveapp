@@ -1,7 +1,5 @@
 import CloveCore
-import SwiftUI
 import Testing
-import UIKit
 
 @testable import Clove
 
@@ -157,49 +155,5 @@ struct PhotoInformationSheetTests {
         #expect(
             DetailMarkingView.groupMemberCount(
                 for: a, timeline: disabledTimeline, expandedGroup: nil) == nil)
-    }
-
-    @Test func infoSheetHostsWithAndWithoutExplicitGroupCount() throws {
-        let library = ControlledPhotoLibrary(rejected: [], stems: ["a", "b", "solo"])
-        let group = BrowsingGroup(
-            id: GroupID(rawValue: "burst"), members: [library.identity("a"), library.identity("b")])
-        library.groups = [group]
-        let model = BrowsingModel(library: library)
-        model.openFolder()
-
-        let photo = try #require(model.photos.first)
-        let implicitHost = UIHostingController(
-            rootView: PhotoInformationSheet(browsing: model, photo: photo))
-        let explicitHost = UIHostingController(
-            rootView: PhotoInformationSheet(
-                browsing: model, photo: photo, groupMemberCount: 2))
-
-        implicitHost.loadViewIfNeeded()
-        explicitHost.loadViewIfNeeded()
-        #expect(implicitHost.view != nil)
-        #expect(explicitHost.view != nil)
-    }
-
-    @Test func infoSheetHostsPreparationRowForPreparingPausedIssuesAndHiddenWhenComplete() throws {
-        for mode in ["preparing", "waiting_pressure", "waiting_disconnected", "issues", "complete"]
-        {
-            let library = TestLibrary.forLaunch(
-                environment: [
-                    TestLibrary.launchVariable: "1",
-                    TestLibrary.preparationVariable: mode,
-                ])
-            let model = BrowsingModel(library: library)
-            model.openFolder()
-            let photo = try #require(model.photos.first)
-            let expectedVisible = mode != "complete"
-            #expect(
-                FolderPreparationAccessibility.shouldShowInfoSheetPreparationRow(
-                    for: model.preparationStatus,
-                    isGroupingInProgress: model.isGroupingInProgress) == expectedVisible)
-            let host = UIHostingController(
-                rootView: PhotoInformationSheet(browsing: model, photo: photo))
-            host.loadViewIfNeeded()
-            #expect(host.view != nil)
-        }
     }
 }

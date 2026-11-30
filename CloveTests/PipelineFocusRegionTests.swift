@@ -23,7 +23,7 @@ struct PipelineFocusRegionTests {
         let analysis = Task {
             await environment.source.analyzeRegions(for: first.id, group: [], nearby: []) { _ in }
         }
-        try await pipelineEventually {
+        try await waitFor {
             await environment.reads.previewPaths.count == 1
         }
 
@@ -53,7 +53,7 @@ struct PipelineFocusRegionTests {
         let analysis = Task {
             await environment.source.analyzeRegions(for: first.id, group: [], nearby: []) { _ in }
         }
-        try await pipelineEventually {
+        try await waitFor {
             await environment.reads.previewPaths.count == 1
         }
 
@@ -74,7 +74,7 @@ struct PipelineFocusRegionTests {
         let firstView = Task {
             await environment.source.analyzeRegions(for: first.id, group: [], nearby: []) { _ in }
         }
-        try await pipelineEventually {
+        try await waitFor {
             await environment.scheduler.snapshot().queuedByPriority[.current] == 1
         }
         let nextView = Task {
@@ -82,7 +82,7 @@ struct PipelineFocusRegionTests {
                 _ in
             }
         }
-        try await pipelineEventually {
+        try await waitFor {
             let queued = await environment.scheduler.snapshot().queuedByPriority
             return queued[.current] == 1 && queued[.nearby] == 1
         }
@@ -104,7 +104,7 @@ struct PipelineFocusRegionTests {
                 oldEarly.record($0)
             }
         }
-        try await pipelineEventually { await environment.reads.previewPaths.count == 1 }
+        try await waitFor { await environment.reads.previewPaths.count == 1 }
         await environment.source.prepare(environment.window(for: second))
         let current = Task {
             await environment.source.analyzeRegions(for: second.id, group: [], nearby: []) { _ in }
@@ -134,7 +134,7 @@ struct PipelineFocusRegionTests {
                 staleEarly.record($0)
             }
         }
-        try await pipelineEventually { await environment.scheduler.pausedAdmissionCount == 1 }
+        try await waitFor { await environment.scheduler.pausedAdmissionCount == 1 }
         oldViewer.cancel()
         let currentEarly = PipelineCallbackBox()
         let currentViewer = Task {
@@ -144,7 +144,7 @@ struct PipelineFocusRegionTests {
         }
         await environment.scheduler.resume()
         await environment.reads.releasePreviews()
-        try await pipelineEventually { currentEarly.result != nil }
+        try await waitFor { currentEarly.result != nil }
         #expect(staleEarly.result == nil)
         await faces.release()
         _ = await oldViewer.value
@@ -167,7 +167,7 @@ struct PipelineFocusRegionTests {
                 for: first.id, group: [], nearby: [nearby.id]
             ) { _ in }
         }
-        try await pipelineEventually {
+        try await waitFor {
             await environment.scheduler.snapshot().stages[.metadataRead]?.finishedCount == 2
         }
 
@@ -177,7 +177,7 @@ struct PipelineFocusRegionTests {
                 result in early.record(result)
             }
         }
-        try await pipelineEventually {
+        try await waitFor {
             early.result != nil
         }
         guard case .regions(let regions) = early.result else {
@@ -196,33 +196,6 @@ struct PipelineFocusRegionTests {
             revisitedEarly.record(result)
         }
         #expect(revisitedEarly.result != nil)
-    }
-
-    @Test func detailViewSkipsFocusAnalysisWhenOverlayIsOff() async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let source = GatedFocusPresentationImages()
-        let browsing = BrowsingModel(library: TestLibrary.sample())
-        browsing.openFolder()
-        browsing.showsFocusRegions = false
-        let first = browsing.photos[2].id
-        browsing.openPhoto(first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = scene.coordinateSpace.bounds
-        window.rootViewController = UIHostingController(
-            rootView: DetailScreen(browsing: browsing, images: source)
-                .environment(SettingsStore.sample))
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        try await pipelineEventually { source.prefetchedCount == 1 }
-        #expect(source.analyzeCalls.isEmpty)
-
-        // Toggling Focus Regions On triggers analysis for the visible photo cleanly.
-        browsing.showsFocusRegions = true
-        try await pipelineEventually { source.analyzeCalls == [first] }
     }
 
     private func makeEnvironment(
@@ -246,9 +219,30 @@ struct PipelineFocusRegionTests {
                 regionScheduler: scheduler),
             pipeline: pipeline, scheduler: scheduler, reads: reads, faces: faceGate)
     }
+}
 
-    private func fullResolutionRequest() -> DetailPixelRequest {
-        DetailPixelRequest(displayPixels: 2400, need: .fullResolution, screenPixels: 1200)
+extension HostedPresentationTests {
+
+    @Test func detailViewSkipsFocusAnalysisWhenOverlayIsOff() async throws {
+        try await withWindow { window in
+            let source = GatedFocusPresentationImages()
+            let browsing = BrowsingModel(library: TestLibrary.sample())
+            browsing.openFolder()
+            browsing.showsFocusRegions = false
+            let first = browsing.photos[2].id
+            browsing.openPhoto(first)
+            window.rootViewController = UIHostingController(
+                rootView: DetailScreen(browsing: browsing, images: source)
+                    .environment(SettingsStore.sample))
+            window.makeKeyAndVisible()
+
+            try await waitFor { source.prefetchedCount == 1 }
+            #expect(source.analyzeCalls.isEmpty)
+
+            // Toggling Focus Regions On triggers analysis for the visible photo cleanly.
+            browsing.showsFocusRegions = true
+            try await waitFor { source.analyzeCalls == [first] }
+        }
     }
 }
 
@@ -466,15 +460,4 @@ private func pipelinePixels(width: Int, height: Int) -> CGImage {
     context.setFillColor(gray: 0.5, alpha: 1)
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
     return context.makeImage()!
-}
-
-@MainActor
-private func pipelineEventually(
-    _ condition: () async -> Bool
-) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while !(await condition()), ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(1))
-    }
-    try #require(await condition())
 }

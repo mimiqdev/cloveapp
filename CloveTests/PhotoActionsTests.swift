@@ -6,6 +6,81 @@ import Testing
 
 @MainActor
 struct PhotoActionsTests {
+    @Test func moveRejectsToastShowsOnlyDetailsOnPartialFailureAndUndoOnSuccess() throws {
+        let library = ControlledPhotoLibrary(rejected: ["a", "b"], stems: ["a", "b"])
+        let browsing = BrowsingModel(library: library)
+        browsing.openFolder()
+        let a = library.identity("a")
+        let b = library.identity("b")
+
+        let fileA = RejectMoveFilePlan(
+            role: .primary,
+            source: URL(fileURLWithPath: "/Library/a.ARW"),
+            destination: URL(fileURLWithPath: "/Library/_Rejected/a.ARW"))
+        let fileB = RejectMoveFilePlan(
+            role: .primary,
+            source: URL(fileURLWithPath: "/Library/b.ARW"),
+            destination: URL(fileURLWithPath: "/Library/_Rejected/b.ARW"))
+
+        // 1. Full success: shows Undo action and no Details action.
+        let successCompleted = CompletedRejectMove(
+            result: RejectMoveResult(
+                id: RejectMoveBatchID(),
+                outcomes: [
+                    .moved(
+                        RejectMoveMovedSet(
+                            identity: a, files: [fileA], removedStoredReject: true,
+                            staleRejectRecord: nil)),
+                    .moved(
+                        RejectMoveMovedSet(
+                            identity: b, files: [fileB], removedStoredReject: true,
+                            staleRejectRecord: nil)),
+                ]),
+            rejectsFolderName: .defaultFolderName,
+            folder: browsing.state.folder,
+            openGeneration: browsing.openGeneration)
+
+        let successPresentation = MoveRejectsToast.presentation(
+            for: successCompleted, canUndo: true, language: .english)
+        #expect(successPresentation.message == "Moved 2 to _Rejected")
+        #expect(successPresentation.detail == nil)
+        #expect(successPresentation.actionTitle == "Undo")
+        #expect(successPresentation.actionKind == .undo)
+
+        let disabledUndoPresentation = MoveRejectsToast.presentation(
+            for: successCompleted, canUndo: false, language: .english)
+        #expect(disabledUndoPresentation.actionTitle == nil)
+        #expect(disabledUndoPresentation.actionKind == nil)
+
+        // 2. Partial failure: shows only Details action and never Undo in the toast.
+        let partialCompleted = CompletedRejectMove(
+            result: RejectMoveResult(
+                id: RejectMoveBatchID(),
+                outcomes: [
+                    .moved(
+                        RejectMoveMovedSet(
+                            identity: a, files: [fileA], removedStoredReject: true,
+                            staleRejectRecord: nil)),
+                    .failed(
+                        RejectMoveFailedSet(
+                            identity: b,
+                            failure: RejectMoveFailure(
+                                reason: .permissionLost, message: "Permission denied"),
+                            files: [fileB])),
+                ]),
+            rejectsFolderName: .defaultFolderName,
+            folder: browsing.state.folder,
+            openGeneration: browsing.openGeneration)
+
+        let partialPresentation = MoveRejectsToast.presentation(
+            for: partialCompleted, canUndo: true, language: .english)
+        #expect(partialPresentation.message == "Moved 1 to _Rejected")
+        #expect(partialPresentation.detail == "1 couldn't be moved")
+        #expect(partialPresentation.actionTitle == "Details")
+        #expect(partialPresentation.actionKind == .details)
+
+    }
+
     private func labelledGroupScenario() -> (
         BrowsingModel, ControlledPhotoLibrary, GroupFinishingPlan
     ) {
@@ -111,7 +186,7 @@ struct PhotoActionsTests {
         let model = BrowsingModel(library: library)
         model.openFolder()
         library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 4 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 4 }
         model.openGroup(group.id, on: library.identity("a"))
         #expect(model.expandedGroup == group.id)
         model.selectGroupPhoto(library.identity("b"))
@@ -194,7 +269,7 @@ struct PhotoActionsTests {
         model.apply(.rating(three), to: photo)
         #expect(model.shownMarks(for: photo).rating == three)
         #expect(library.photos.first?.marks.rating == .unrated)
-        try await waitUntil { library.writing == photo }
+        try await waitFor { library.writing == photo }
         model.apply(.label(ColourLabel(colour: .blue)), to: photo)
         #expect(model.shownMarks(for: photo).label.colour == .blue)
         library.heldPhoto = nil
@@ -212,12 +287,12 @@ struct PhotoActionsTests {
         let three = try #require(Rating(rawValue: 3))
         library.heldPhoto = photo
         model.apply(.rating(three), to: photo)
-        try await waitUntil { library.writing == photo }
+        try await waitFor { library.writing == photo }
         model.apply(.rating(.unrated), to: photo)
         model.apply(.rating(three), to: photo)
         library.heldWriteNumber = 3
         library.heldPhoto = nil
-        try await waitUntil { library.writes.count == 2 }
+        try await waitFor { library.writes.count == 2 }
         #expect(library.photos.first?.marks.rating == .unrated)
         #expect(model.shownMarks(for: photo).rating == three)
         library.heldWriteNumber = nil
@@ -283,14 +358,14 @@ struct PhotoActionsTests {
         let photo = library.identity("a")
         library.heldPhoto = photo
         model.apply(.rating(.rejected), to: photo)
-        try await waitUntil { library.writing == photo }
+        try await waitFor { library.writing == photo }
         model.back()
         #expect(model.state.route == .entry)
         #expect(model.state.folder == nil)
         #expect(library.closeCount == 0)
         library.heldPhoto = nil
         await model.drainActions()
-        try await waitUntil { library.closeCount == 1 }
+        try await waitFor { library.closeCount == 1 }
     }
 
     @Test func disconnectDropsPendingMarksAndStopsTheRemainingActions() async throws {
@@ -301,10 +376,10 @@ struct PhotoActionsTests {
         let b = library.identity("b")
         library.heldPhoto = a
         model.apply(.rating(.rejected), to: a)
-        try await waitUntil { library.writing == a }
+        try await waitFor { library.writing == a }
         model.apply(.label(ColourLabel(colour: .blue)), to: b)
         library.reportDriveLoss()
-        try await waitUntil { model.folderLocationLoss != nil }
+        try await waitFor { model.folderLocationLoss != nil }
         #expect(model.shownMarks(for: a) == PhotoMarks())
         #expect(model.shownMarks(for: b) == PhotoMarks())
         #expect(!model.canMark)
@@ -322,7 +397,7 @@ struct PhotoActionsTests {
         let photo = try #require(model.photos.first)
         model.openPhoto(photo.id)
         library.reportDriveLoss()
-        try await waitUntil { model.folderLocationLoss != nil }
+        try await waitFor { model.folderLocationLoss != nil }
         var advances = 0
         let detail = markingView(model, photo: photo, advanced: { advances += 1 })
         detail.applyMarkingSwipe(.unrated)
@@ -349,7 +424,7 @@ struct PhotoActionsTests {
         let plan = try await model.planRejectMove(configuration: RejectMoveConfiguration())
         library.holdsMove = true
         model.runRejectMove(plan) { _ in }
-        try await waitUntil { library.isRunningMove }
+        try await waitFor { library.isRunningMove }
         model.openPhoto(photo.id)
         var advances = 0
         let detail = markingView(model, photo: photo, advanced: { advances += 1 })
@@ -371,10 +446,10 @@ struct PhotoActionsTests {
         library.failsMove = fails
         var results: [Result<RejectMoveResult, any Error>] = []
         model.runRejectMove(plan) { results.append($0) }
-        try await waitUntil { library.isRunningMove }
+        try await waitFor { library.isRunningMove }
         defer { library.holdsMove = false }
         library.reportDriveLoss()
-        try await waitUntil { model.folderLocationLoss != nil }
+        try await waitFor { model.folderLocationLoss != nil }
         #expect(results.isEmpty)
         library.holdsMove = false
         await model.drainActions()
@@ -401,13 +476,13 @@ struct PhotoActionsTests {
         let photo = library.identity("a")
         library.heldPhoto = photo
         model.apply(.rating(.rejected), to: photo)
-        try await waitUntil { library.writing == photo }
+        try await waitFor { library.writing == photo }
         defer { library.heldPhoto = nil }
         let plan = try await model.planRejectMove(configuration: RejectMoveConfiguration())
         var results: [Result<RejectMoveResult, any Error>] = []
         model.runRejectMove(plan) { results.append($0) }
         library.reportDriveLoss()
-        try await waitUntil { !results.isEmpty }
+        try await waitFor { !results.isEmpty }
         #expect(results.count == 1)
         if case .failure(let error) = results.first {
             #expect(error as? RejectMoveRefusal == .disabled)
@@ -428,7 +503,7 @@ struct PhotoActionsTests {
         let b = library.identity("b")
         library.heldPhoto = a
         model.apply(.label(ColourLabel(colour: .red)), to: a)
-        try await waitUntil { library.writing == a }
+        try await waitFor { library.writing == a }
         let preview = try await model.planRejectMove(configuration: RejectMoveConfiguration())
         model.runRejectMove(preview) { _ in }
         model.apply(.rating(.rejected), to: a)
@@ -495,7 +570,7 @@ struct PhotoActionsTests {
         model.openFolder()
         library.holdsReopen = true
         let reopen = Task { await model.reopenOpenFolder() }
-        try await waitUntil { library.isReopening }
+        try await waitFor { library.isReopening }
         #expect(!model.canMark)
         model.apply(.rating(.rejected), to: library.identity("a"))
         #expect(library.writes.isEmpty)
@@ -515,14 +590,6 @@ struct PhotoActionsTests {
                 marked: { _, _, _ in advanced() }, step: { _ in }, markingSwipeBegan: {}))
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<1000 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        throw PhotoActionWaitFailure()
-    }
-
     /// Issue #309: a filter that leaves at least two members visible keeps Group Focus, and one
     /// that drops the group below the two-visible-member threshold closes it.
     @Test func aFilterKeepsAValidGroupFocusAndClosesOneBelowTwoVisibleMembers() async throws {
@@ -534,7 +601,7 @@ struct PhotoActionsTests {
         let model = BrowsingModel(library: library)
         model.openFolder()
         library.reportScanFinished()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 4 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 4 }
         model.openGroup(group.id, on: library.identity("a"))
         #expect(model.expandedGroup == group.id)
 
@@ -623,8 +690,6 @@ struct PhotoActionsTests {
         await model.drainActions()
     }
 }
-
-private struct PhotoActionWaitFailure: Error {}
 private struct PhotoActionMoveFailure: Error {}
 
 @MainActor
@@ -674,10 +739,7 @@ final class ControlledPhotoLibrary: FolderLibrary {
         var outcomes: [MarkChangeStatus] = []
         for item in items {
             writing = item.photo
-            for _ in 0..<1000 {
-                if heldPhoto != item.photo && heldWriteNumber != writes.count + 1 { break }
-                try? await Task.sleep(for: .milliseconds(5))
-            }
+            try? await waitFor { heldPhoto != item.photo && heldWriteNumber != writes.count + 1 }
             writes.append(item)
             let fails = heldPhoto == item.photo || failNext.remove(item.photo) != nil
             if !fails, let index = photos.firstIndex(where: { $0.id == item.photo }) {
@@ -735,10 +797,7 @@ final class ControlledPhotoLibrary: FolderLibrary {
     func runRejectMove(_ plan: RejectMovePlan) async throws -> RejectMoveResult {
         isRunningMove = true
         defer { isRunningMove = false }
-        for _ in 0..<1000 {
-            if !holdsMove { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitFor { !holdsMove }
         if failsMove { throw PhotoActionMoveFailure() }
         let ids = plan.readyEntries.map(\.identity)
         moves.append(ids)
@@ -777,10 +836,7 @@ final class ControlledPhotoLibrary: FolderLibrary {
         isReopening = true
         defer { isReopening = false }
         if let reopenFailure { return reopenFailure }
-        for _ in 0..<1000 {
-            if !holdsReopen { break }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        try? await waitFor { !holdsReopen }
         await rereadMarks(for: photos.map(\.id))
         openGeneration += 1
         return nil

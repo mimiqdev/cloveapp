@@ -31,7 +31,7 @@ struct FolderPreparationIntegrationTests {
         let model = BrowsingModel(library: workspace.library)
         await model.openPickedFolder(workspace.folderA)
 
-        try await waitUntil {
+        try await waitFor {
             !model.isFolderOpening
                 && model.preparationStatus.phase == .complete
                 && model.preparationStatus.readyForBothCount == 3
@@ -94,7 +94,7 @@ struct FolderPreparationIntegrationTests {
         // First library populates disk caches.
         let model1 = BrowsingModel(library: workspace.library)
         await model1.openPickedFolder(workspace.folderA)
-        try await waitUntil {
+        try await waitFor {
             !model1.isFolderOpening
                 && model1.preparationStatus.phase == .complete
                 && model1.preparationStatus.readyForBothCount == 2
@@ -108,7 +108,7 @@ struct FolderPreparationIntegrationTests {
         let secondLibrary = workspace.makeSecondLibrary()
         let model2 = BrowsingModel(library: secondLibrary)
         await model2.reopen(recent)
-        try await waitUntil {
+        try await waitFor {
             !model2.isFolderOpening
                 && model2.preparationStatus.phase == .complete
                 && model2.preparationStatus.readyForBothCount == 2
@@ -137,7 +137,7 @@ struct FolderPreparationIntegrationTests {
         let model = BrowsingModel(library: workspace.library)
         await model.openPickedFolder(workspace.folderA)
 
-        try await waitUntil {
+        try await waitFor {
             !model.isFolderOpening
                 && model.preparationStatus.phase == .completeWithIssues
         }
@@ -177,7 +177,7 @@ struct FolderPreparationIntegrationTests {
         let model = BrowsingModel(library: workspace.library)
         await model.openPickedFolder(workspace.folderA)
 
-        try await waitUntil {
+        try await waitFor {
             !model.isFolderOpening
                 && model.preparationStatus.phase == .completeWithIssues
         }
@@ -206,11 +206,11 @@ struct FolderPreparationIntegrationTests {
 
         // Resuming from memory pressure makes Retry available again.
         await workspace.library.handleMemoryPressure(.normal)
-        try await waitUntil { model.preparationStatus.canRetryIssues }
+        try await waitFor { model.preparationStatus.canRetryIssues }
 
         await model.retryPreparationIssues()
 
-        try await waitUntil {
+        try await waitFor {
             model.preparationStatus.phase == .complete
                 && model.preparationStatus.readyForBothCount == 2
         }
@@ -249,7 +249,7 @@ struct FolderPreparationIntegrationTests {
         #expect(folderBID != folderAID)
         #expect(generationB > generationA)
 
-        try await waitUntil {
+        try await waitFor {
             !model.isFolderOpening
                 && model.preparationStatus.folder == folderBID
                 && model.preparationStatus.generation == generationB
@@ -259,7 +259,7 @@ struct FolderPreparationIntegrationTests {
         #expect(model.preparationStatus.readyForBothCount == 1)
 
         await workspace.library.closeFolder()
-        try await waitUntil { model.preparationStatus == .idle }
+        try await waitFor { model.preparationStatus == .idle }
     }
 
     @Test func coordinatorPausesForMemoryPressureAndReportsLocationLossWithoutLeakingStaleEvents()
@@ -329,7 +329,7 @@ struct FolderPreparationIntegrationTests {
         // Resuming allows scheduler + coordinator to finish cleanly.
         coordinator.setMemoryPressurePaused(false)
         await scheduler.resume()
-        try await waitUntil { coordinator.currentStatus.phase == .complete }
+        try await waitFor { coordinator.currentStatus.phase == .complete }
         #expect(coordinator.currentStatus.readyForBothCount == 1)
 
         // Location loss transition after work is closed / stopped.
@@ -382,7 +382,7 @@ struct FolderPreparationIntegrationTests {
         await workspace.library.handleMemoryPressure(.normal)
         #expect(!workspace.library.isPausedForMemoryPressure)
 
-        try await waitUntil {
+        try await waitFor {
             !model.isFolderOpening
                 && model.preparationStatus.phase == .complete
                 && model.preparationStatus.readyForBothCount == 4
@@ -405,10 +405,10 @@ struct FolderPreparationIntegrationTests {
         let model = BrowsingModel(library: workspace.library, similarGroupsEnabled: true)
         await model.openPickedFolder(workspace.folderA)
 
-        try await waitUntil { model.readingProgress == nil }
+        try await waitFor { model.readingProgress == nil }
         await workspace.library.handleMemoryPressure(.critical)
         #expect(workspace.library.isPausedForMemoryPressure)
-        try await waitUntil {
+        try await waitFor {
             model.preparationStatus.waitingReason == .memoryPressure
         }
 
@@ -422,7 +422,7 @@ struct FolderPreparationIntegrationTests {
 
         await workspace.library.handleMemoryPressure(.normal)
         #expect(!workspace.library.isPausedForMemoryPressure)
-        try await waitUntil {
+        try await waitFor {
             !model.isFolderOpening
                 && model.groupingProgress == .complete
                 && model.preparationStatus.waitingReason == nil
@@ -450,7 +450,7 @@ struct FolderPreparationIntegrationTests {
         let model1 = BrowsingModel(library: workspace.library, similarGroupsEnabled: true)
         await model1.openPickedFolder(workspace.folderA)
 
-        try await waitUntil {
+        try await waitFor {
             !model1.isFolderOpening
                 && model1.groupingProgress == .complete
                 && model1.preparationStatus.phase == .complete
@@ -461,32 +461,18 @@ struct FolderPreparationIntegrationTests {
         await workspace.library.reloadRecents()
         let recent = try #require(workspace.library.recents.first)
         await workspace.library.closeFolder()
-        try await waitUntil { model1.groupingProgress == .idle }
+        try await waitFor { model1.groupingProgress == .idle }
 
         let secondLibrary = workspace.makeSecondLibrary(similarGroupsEnabled: true)
         let model2 = BrowsingModel(library: secondLibrary, similarGroupsEnabled: true)
         await model2.reopen(recent)
-        try await waitUntil {
+        try await waitFor {
             !model2.isFolderOpening
                 && model2.groupingProgress == .complete
                 && model2.preparationStatus.phase == .complete
         }
         #expect(model2.groups.count == 1)
         await secondLibrary.closeFolder()
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(90),
-        _ condition: @escaping @MainActor () async -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while await !condition() {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for condition")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }
 

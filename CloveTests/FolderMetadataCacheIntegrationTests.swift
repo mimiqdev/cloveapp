@@ -83,7 +83,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library1 = workspace.makeLibrary(metadata: coldReader.reader)
         let model1 = BrowsingModel(library: library1, similarGroupsEnabled: false)
         await model1.openPickedFolder(workspace.folder)
-        try await waitUntil { !model1.isFolderOpening && model1.photos.count == 3 }
+        try await waitFor { !model1.isFolderOpening && model1.photos.count == 3 }
 
         #expect(Set(coldReader.readURLs) == Set([rawURL, jpegURL, jpegPlainURL]))
 
@@ -132,7 +132,7 @@ struct FolderMetadataCacheIntegrationTests {
         }
 
         await model2.reopen(recent)
-        try await waitUntil { !model2.isFolderOpening && model2.photos.count == 3 }
+        try await waitFor { !model2.isFolderOpening && model2.photos.count == 3 }
         reopenObserver.cancel()
 
         #expect(warmReader.readURLs.isEmpty)
@@ -204,7 +204,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library1 = workspace.makeLibrary(metadata: coldReader.reader)
         let model1 = BrowsingModel(library: library1, similarGroupsEnabled: false)
         await model1.openPickedFolder(workspace.folder)
-        try await waitUntil { !model1.isFolderOpening && model1.photos.count == 3 }
+        try await waitFor { !model1.isFolderOpening && model1.photos.count == 3 }
         #expect(coldReader.readURLs.count == 3)
         await library1.reloadRecents()
         let recent = try #require(library1.recents.first)
@@ -227,7 +227,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library2 = workspace.makeLibrary(metadata: incrementalReader.reader)
         let model2 = BrowsingModel(library: library2, similarGroupsEnabled: false)
         await model2.reopen(recent)
-        try await waitUntil { !model2.isFolderOpening && model2.photos.count == 3 }
+        try await waitFor { !model2.isFolderOpening && model2.photos.count == 3 }
 
         // Only modified img1 and new img4 should be parsed by MetadataReader; img2Raw is untouched!
         #expect(Set(incrementalReader.readURLs) == Set([img1, img4]))
@@ -252,7 +252,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library3 = workspace.makeLibrary(metadata: xmpDeleteReader.reader)
         let model3 = BrowsingModel(library: library3, similarGroupsEnabled: false)
         await model3.reopen(recent)
-        try await waitUntil { !model3.isFolderOpening && model3.photos.count == 3 }
+        try await waitFor { !model3.isFolderOpening && model3.photos.count == 3 }
 
         #expect(xmpDeleteReader.readURLs.isEmpty)
         let p2AfterDelete = try #require(model3.allPlacedPhotos.first { $0.id.stem == "img_0002" })
@@ -272,7 +272,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library1 = workspace.makeLibrary()
         let model1 = BrowsingModel(library: library1, similarGroupsEnabled: false)
         await model1.openPickedFolder(workspace.folder)
-        try await waitUntil { !model1.isFolderOpening && model1.photos.count == 1 }
+        try await waitFor { !model1.isFolderOpening && model1.photos.count == 1 }
         await library1.reloadRecents()
         let recent = try #require(library1.recents.first)
         await library1.closeFolder()
@@ -289,7 +289,7 @@ struct FolderMetadataCacheIntegrationTests {
             }
         }
         await model2.reopen(recent)
-        try await waitUntil { !model2.isFolderOpening && model2.photos.count == 1 }
+        try await waitFor { !model2.isFolderOpening && model2.photos.count == 1 }
         watcher.cancel()
 
         #expect(sawOpeningTrueBeforeFinish || !model2.isFolderOpening)
@@ -316,7 +316,7 @@ struct FolderMetadataCacheIntegrationTests {
         let model = BrowsingModel(library: library, similarGroupsEnabled: false)
         await model.openPickedFolder(workspace.folder)
 
-        try await waitUntil { model.visibleReadingProgress != nil }
+        try await waitFor { model.visibleReadingProgress != nil }
         #expect(
             GridScreen.subtitleText(browsing: model, isSelecting: false, isRegular: false)
                 == "Reading photos…")
@@ -325,7 +325,7 @@ struct FolderMetadataCacheIntegrationTests {
                 != nil)
 
         gate.open()
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 1 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 1 }
         #expect(model.visibleReadingProgress == nil)
         await library.closeFolder()
 
@@ -336,9 +336,9 @@ struct FolderMetadataCacheIntegrationTests {
         try await Task.sleep(for: .milliseconds(20))
         #expect(delayedModel.visibleReadingProgress == nil)
 
-        try await waitUntil { delayedModel.visibleReadingProgress != nil }
+        try await waitFor { delayedModel.visibleReadingProgress != nil }
         delayedLibrary.emitScanFinished()
-        try await waitUntil {
+        try await waitFor {
             delayedModel.visibleReadingProgress == nil && !delayedModel.isScanning
         }
     }
@@ -360,7 +360,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library1 = workspace.makeLibrary(metadata: coldReader.reader)
         let model1 = BrowsingModel(library: library1, similarGroupsEnabled: false)
         await model1.openPickedFolder(workspace.folder)
-        try await waitUntil { !model1.isFolderOpening && model1.photos.count == 2 }
+        try await waitFor { !model1.isFolderOpening && model1.photos.count == 2 }
         #expect(coldReader.readURLs.count == 2)
 
         // Clove writes IMG_0001.xmp via normal marking without touching FolderMetadataCache.
@@ -378,7 +378,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library2 = workspace.makeLibrary(metadata: reopenReader.reader)
         let model2 = BrowsingModel(library: library2, similarGroupsEnabled: false)
         await model2.reopen(recent)
-        try await waitUntil { !model2.isFolderOpening && model2.photos.count == 2 }
+        try await waitFor { !model2.isFolderOpening && model2.photos.count == 2 }
         #expect(reopenReader.readURLs.isEmpty)
         #expect(model2.placedPhoto(for: rawID)?.marks.rating == three)
         await library2.closeFolder()
@@ -395,7 +395,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library3 = workspace.makeLibrary(metadata: partialReader.reader)
         let model3 = BrowsingModel(library: library3, similarGroupsEnabled: false)
         await model3.reopen(recent)
-        try await waitUntil { !model3.isFolderOpening && model3.photos.count == 1 }
+        try await waitFor { !model3.isFolderOpening && model3.photos.count == 1 }
         #expect(partialReader.readURLs.isEmpty)
 
         let cachedAfterPartial = workspace.metadataCache.load(folderID: library3.folder)
@@ -417,7 +417,7 @@ struct FolderMetadataCacheIntegrationTests {
         let library1 = workspace.makeLibrary()
         let model1 = BrowsingModel(library: library1, similarGroupsEnabled: false)
         await model1.openPickedFolder(workspace.folder)
-        try await waitUntil { !model1.isFolderOpening && model1.photos.count == 1 }
+        try await waitFor { !model1.isFolderOpening && model1.photos.count == 1 }
         await library1.reloadRecents()
         let recent = try #require(library1.recents.first)
         await library1.closeFolder()
@@ -436,7 +436,7 @@ struct FolderMetadataCacheIntegrationTests {
         await model2.reopen(recent)
 
         // Cached img1 is already placed while uncached img2 is gated, showing 1 of 2!
-        try await waitUntil {
+        try await waitFor {
             model2.visibleReadingProgress != nil && model2.photos.count == 1
         }
         #expect(gatedReader.readURLs == [img2])
@@ -447,23 +447,9 @@ struct FolderMetadataCacheIntegrationTests {
         #expect(abs((line.progress ?? 0) - 0.5) < 0.001)
 
         gate.open()
-        try await waitUntil { !model2.isFolderOpening && model2.photos.count == 2 }
+        try await waitFor { !model2.isFolderOpening && model2.photos.count == 2 }
         #expect(model2.visibleReadingProgress == nil)
         await library2.closeFolder()
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(30),
-        _ condition: @escaping @MainActor () async -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while await !condition() {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for condition")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
     }
 }
 

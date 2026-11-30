@@ -16,7 +16,7 @@ struct LibraryCacheLifetimeTests {
 
         let model = BrowsingModel(library: workspace.library)
         await model.openPickedFolder(workspace.folderA)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 2 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 2 }
         let photoA = try #require(model.photos.first?.id)
 
         let cachesAfterFirstOpen = try #require(await workspace.library.resolvedCaches())
@@ -27,7 +27,7 @@ struct LibraryCacheLifetimeTests {
         #expect(
             await detailPipeline.cachedCompressedCapacityBytes == expectedDetailBudget)
         _ = await workspace.library.thumbnails.thumbnail(for: photoA, priority: .visible)
-        try await waitUntil {
+        try await waitFor {
             cachesAfterFirstOpen.thumbnails.memoryByteCount > 0
                 && cachesAfterFirstOpen.features.memoryByteCount > 0
         }
@@ -37,7 +37,7 @@ struct LibraryCacheLifetimeTests {
         #expect(cachesAfterFirstOpen.features.memoryByteCount > 0)
 
         await model.openPickedFolder(workspace.folderB)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 1 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 1 }
 
         let cachesAfterSecondOpen = try #require(await workspace.library.resolvedCaches())
         #expect(cachesAfterSecondOpen.thumbnails === cachesAfterFirstOpen.thumbnails)
@@ -57,7 +57,7 @@ struct LibraryCacheLifetimeTests {
 
         let model = BrowsingModel(library: workspace.library)
         await model.openPickedFolder(workspace.folderA)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 2 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 2 }
         let photo = try #require(model.photos.first?.id)
 
         let caches = try #require(await workspace.library.resolvedCaches())
@@ -72,7 +72,7 @@ struct LibraryCacheLifetimeTests {
         _ = await sharpnessSource.analyzeRegions(
             for: photo, group: [], nearby: [], onAutofocus: { _ in })
 
-        try await waitUntil {
+        try await waitFor {
             caches.thumbnails.memoryByteCount > 0 && caches.features.memoryByteCount > 0
                 && sharpnessResults.count > 0
         }
@@ -82,11 +82,11 @@ struct LibraryCacheLifetimeTests {
         NotificationCenter.default.post(
             name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
 
-        try await waitUntil {
+        try await waitFor {
             caches.thumbnails.memoryByteCount == 0 && caches.features.memoryByteCount == 0
                 && sharpnessResults.count == 0
         }
-        try await waitUntil {
+        try await waitFor {
             await detailPipeline.cachedImageCount == 0
         }
         #expect(!workspace.library.isPausedForMemoryPressure)
@@ -100,7 +100,7 @@ struct LibraryCacheLifetimeTests {
 
         let model = BrowsingModel(library: workspace.library)
         await model.openPickedFolder(workspace.folderA)
-        try await waitUntil { !model.isFolderOpening && model.photos.count == 2 }
+        try await waitFor { !model.isFolderOpening && model.photos.count == 2 }
         let photo = try #require(model.photos.first?.id)
 
         let grouping = try #require(workspace.library.activeGrouping)
@@ -135,20 +135,6 @@ struct LibraryCacheLifetimeTests {
         #expect(!(await scheduler.isPaused))
 
         await workspace.library.closeFolder()
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(60),
-        _ condition: @escaping @MainActor () async -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while await !condition() {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for condition")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }
 
