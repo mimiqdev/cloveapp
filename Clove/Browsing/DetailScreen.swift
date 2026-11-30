@@ -113,9 +113,7 @@ struct DetailScreen: View {
                     images: images,
                     displayMode: store.photoDisplayMode,
                     duo: duo,
-                    onUnsupportedLayoutExit: { showsRotateToast in
-                        handleUnsupportedCompareLayoutExit(showsRotateToast: showsRotateToast)
-                    })
+                    onUnsupportedLayoutExit: handleUnsupportedCompareLayoutExit)
             } else if let photo = browsing.currentPhoto {
                 content(for: photo)
             } else {
@@ -378,9 +376,10 @@ struct DetailScreen: View {
         hadUnmarkedBefore: Bool,
         undoKind: DetailUndoToast.Kind?
     ) {
-        let countsAfter = browsing.sidebarCounts
-        if hadUnmarkedBefore, countsAfter.all > 0, countsAfter.unmarked == 0 {
-            presentAllReviewedToast(totalCount: countsAfter.all)
+        if let toast = DetailAllReviewedToast(
+            hadUnmarkedBefore: hadUnmarkedBefore, countsAfter: browsing.sidebarCounts)
+        {
+            presentAllReviewedToast(toast)
             return
         }
         dismissAllReviewedToast()
@@ -397,8 +396,8 @@ struct DetailScreen: View {
         dismissCompareRotateToast()
     }
 
-    private func handleUnsupportedCompareLayoutExit(showsRotateToast: Bool) {
-        if showsRotateToast {
+    private func handleUnsupportedCompareLayoutExit(_ reason: CompareLayoutExit) {
+        if reason == .rotatedToPortrait {
             presentation?.wrappedValue = .focus
             duo?.presentation.wrappedValue = .focus
             widePresentation = .focus
@@ -407,7 +406,7 @@ struct DetailScreen: View {
             dismissCompareRotateToast()
         }
         browsing.exitCompare()
-        if showsRotateToast, compareRotateToastID != nil {
+        if reason == .rotatedToPortrait, compareRotateToastID != nil {
             rotateToastContextPhoto = browsing.state.currentPhoto
             rotateToastContextExpandedGroup = browsing.expandedGroup
         }
@@ -440,15 +439,15 @@ struct DetailScreen: View {
         }
     }
 
-    private func presentAllReviewedToast(totalCount: Int) {
-        guard totalCount > 0, browsing.failureToastMessage == nil else { return }
+    private func presentAllReviewedToast(_ toast: DetailAllReviewedToast) {
+        guard browsing.failureToastMessage == nil else { return }
         dismissUndoToast()
         dismissCompareRotateToast()
         allReviewedContextPhoto = browsing.state.currentPhoto
         allReviewedContextExpandedGroup = browsing.expandedGroup
         allReviewedContextPresentation = activePresentation
         withAnimation(CloveMotion.chrome(reduceMotion: reduceMotion)) {
-            allReviewedToast = DetailAllReviewedToast(totalCount: totalCount)
+            allReviewedToast = toast
         }
     }
 

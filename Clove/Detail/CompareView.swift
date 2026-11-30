@@ -4,6 +4,19 @@ import CoreGraphics
 import SwiftUI
 import UIKit
 
+enum CompareLayoutExit {
+    case rotatedToPortrait, unsupported
+
+    init?(policy: CompareLayoutPolicy, isPhone: Bool) {
+        guard policy.availableWidth > 0, policy.availableHeight > 0, !policy.supportsCompare else {
+            return nil
+        }
+        self =
+            (isPhone || policy.isDuoExpanded) && !policy.isDuoCover && !policy.isLandscape
+            ? .rotatedToPortrait : .unsupported
+    }
+}
+
 /// Side-by-side dual-photo comparison workspace supporting both scope stepping and fixed-pair inspection.
 struct CompareView: View {
     let browsing: BrowsingModel
@@ -12,7 +25,7 @@ struct CompareView: View {
     let images: any DetailImageSource
     let displayMode: PhotoDisplayMode
     var duo: DuoDetailLayout? = nil
-    var onUnsupportedLayoutExit: ((_ showsRotateToast: Bool) -> Void)? = nil
+    var onUnsupportedLayoutExit: ((CompareLayoutExit) -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -112,20 +125,8 @@ struct CompareView: View {
                 paneB.cancelTasks()
                 Task { await images.setCompareRetention(active: false, keeping: kept) }
             }
-            .onChange(of: containerSize) { _, newSize in
-                checkSupportedLayout(for: newSize)
-            }
-            .onChange(of: horizontalSizeClass) { _, _ in
-                checkSupportedLayout(for: containerSize)
-            }
-            .onChange(of: verticalSizeClass) { _, _ in
-                checkSupportedLayout(for: containerSize)
-            }
-            .onChange(of: isDuoCover) { _, _ in
-                checkSupportedLayout(for: containerSize)
-            }
-            .onChange(of: isDuoExpanded) { _, _ in
-                checkSupportedLayout(for: containerSize)
+            .onChange(of: layoutPolicy, initial: true) { _, policy in
+                checkSupportedLayout(policy)
             }
             .onChange(of: session.reference) { oldPhoto, newPhoto in
                 if oldPhoto != newPhoto && oldPhoto != session.challenger {
@@ -914,23 +915,13 @@ struct CompareView: View {
         idiomOverride ?? UIDevice.current.userInterfaceIdiom
     }
 
-    private func checkSupportedLayout(for size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        let policy = CompareLayoutPolicy(
-            availableWidth: Double(size.width),
-            availableHeight: Double(size.height),
-            isRegularWidth: horizontalSizeClass == .regular,
-            isCompactHeight: verticalSizeClass == .compact,
-            isDuoExpanded: isDuoExpanded,
-            isDuoCover: isDuoCover)
-        if !policy.supportsCompare && !pendingExitForUnsupportedLayout {
+    private func checkSupportedLayout(_ policy: CompareLayoutPolicy) {
+        if !pendingExitForUnsupportedLayout,
+            let exit = CompareLayoutExit(policy: policy, isPhone: userInterfaceIdiom == .phone)
+        {
             pendingExitForUnsupportedLayout = true
-            let showsRotateToast =
-                (userInterfaceIdiom == .phone || policy.isDuoExpanded)
-                && !policy.isDuoCover
-                && !policy.isLandscape
             if let onUnsupportedLayoutExit {
-                onUnsupportedLayoutExit(showsRotateToast)
+                onUnsupportedLayoutExit(exit)
             } else {
                 browsing.exitCompare()
             }

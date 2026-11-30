@@ -2,6 +2,37 @@ import XCTest
 
 extension CloveFlowTests {
     @MainActor
+    func testSystemAppearanceTracksDeviceWhileGalleryForcesLight() {
+        let app = launchSample(["CLOVE_DESIGN_GALLERY": "1"])
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        defer {
+            settings.terminate()
+            app.terminate()
+        }
+        let system = app.clove("design.gallery.mode.system")
+        system.expectVisible()
+        let original = system.value as? String == "Dark" ? "Dark" : "Light"
+        let alternate = original == "Light" ? "Dark" : "Light"
+
+        // XCUIDevice.appearance can leave the application's scene unchanged on headless iOS.
+        settings.launch()
+        let display = settings.descendants(matching: .any).matching(
+            NSPredicate(format: "label IN %@", ["Appearance", "Display & Brightness"])
+        ).firstMatch
+        for _ in 0..<4 where !display.isHittable { settings.swipeUp() }
+        display.tapWhenReady()
+        for style in [alternate, original] {
+            settings.activate()
+            settings.descendants(matching: .any).matching(NSPredicate(format: "label == %@", style))
+                .firstMatch.tapWhenReady()
+            app.activate()
+            expectUI("Gallery's System button reports \(style) under the Light override") {
+                system.value as? String == style
+            }
+        }
+    }
+
+    @MainActor
     func testLanguageChangeReachesGridAndPhotoInfo() {
         let app = launchSample()
         defer { app.terminate() }

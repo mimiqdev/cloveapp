@@ -136,7 +136,7 @@ struct RootView: View {
         let style = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first?.traitCollection.userInterfaceStyle
-        return style == .dark ? .dark : .light
+        return ThemeAppearance(sceneStyle: style)
     }
 }
 

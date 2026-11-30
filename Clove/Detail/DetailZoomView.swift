@@ -90,9 +90,11 @@ struct DetailZoomSnapshot: Hashable {
 /// synchronized zoom). The reference is weak, so a preview that leaves the screen leaves nothing
 /// behind.
 @MainActor
+@Observable
 final class DetailZoomProbe {
     /// The preview's container view, alive while the preview is on screen.
-    weak var container: DetailZoomContainerView?
+    @ObservationIgnored weak var container: DetailZoomContainerView?
+    var nativeEdge: Int?
 }
 
 /// The detail preview: a scroll view with pinch zoom, pan, double-tap zoom everywhere, uniform
@@ -193,6 +195,7 @@ struct DetailZoomView: UIViewRepresentable {
         let view = DetailZoomContainerView()
         let language = context.environment.appLanguage
         probe?.container = view
+        view.probe = probe
         view.setLanguage(language)
         view.focusRegionColours = focusRegionColours
         view.onFocusRegionTap = onFocusRegionTap
@@ -326,8 +329,29 @@ final class DetailZoomContainerView: UIView, UIScrollViewDelegate, UIGestureReco
     }
 
     var onZoomChange: ((CGFloat) -> Void)?
-    var displayedImage: CGImage? { imageView.image?.cgImage }
-    var onDisplayedImageChange: ((CGImage?) -> Void)?
+    weak var probe: DetailZoomProbe?
+    private var windowAttachment: Task<Void, Never>?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        windowAttachment?.cancel()
+        guard probe != nil else { return }
+        // SwiftUI can attach the view during an update, so publish on the next main-actor turn.
+        windowAttachment = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, let probe, probe.container === self else { return }
+                if let scene = window?.windowScene {
+                    let bounds = scene.screen.nativeBounds
+                    probe.nativeEdge = Int(max(bounds.width, bounds.height))
+                    return
+                }
+                guard window != nil else { return }
+                // An attached window can acquire its scene later without moving the view again.
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
     var isCompareMode = false {
         didSet {
             guard oldValue != isCompareMode else { return }
@@ -483,7 +507,6 @@ final class DetailZoomContainerView: UIView, UIScrollViewDelegate, UIGestureReco
         let kept = zoomSnapshot
         if pixels !== imageView.image?.cgImage {
             imageView.image = pixels.map { UIImage(cgImage: $0) }
-            onDisplayedImageChange?(pixels)
         }
         shownPixels = pixels.map { CGSize(width: $0.width, height: $0.height) } ?? .zero
         self.fullResolutionPixels = fullResolution
