@@ -64,8 +64,18 @@ extension CloveFlowTests {
         app.clove("duo.photoPreview").expectVisible()
         app.clove("grid.photo.mmq02679").tapWhenReady()
         app.clove("detail.fileName").expectLabel("MMQ02679.ARW")
+
+        XCUIDevice.shared.orientation = .portrait
+        app.clove("duo.focus").expectVisible()
+        XCTAssertFalse(app.clove("detail.gridToggle").exists)
+        XCTAssertFalse(app.clove("detail.compare").exists)
+        XCTAssertFalse(app.clove("grid.moveRejects").exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "clove.detail.focusToggle").count, 1)
         app.clove("duo.capsule.label").tapWhenReady()
         app.clove("duo.labels.green").tapWhenReady()
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.clove("duo.photoPreview").expectVisible()
         app.clove("detail.gridToggle").tapWhenReady()
         app.clove("detail.filmstrip.expandedGroup").expectVisible()
         app.clove("duo.capsule.label").expectLabel("Label, Green")
