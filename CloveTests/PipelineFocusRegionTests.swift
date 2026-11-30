@@ -2,9 +2,7 @@ import CloveCore
 import CoreGraphics
 import Foundation
 import ImageIO
-import SwiftUI
 import Testing
-import UIKit
 
 @testable import Clove
 @testable import CloveImaging
@@ -12,6 +10,22 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct PipelineFocusRegionTests {
+    @Test func togglingFocusRegionsRequestsAnalysisForTheVisiblePhoto() throws {
+        let library = TestLibrary.sample()
+        let timeline = DetailTimeline(
+            photos: library.photos, groups: library.groups, groupsEnabled: true)
+        let photo = library.photos[1].id
+        func request(enabled: Bool) -> DetailFocusRequest? {
+            DetailFocusRequest(
+                photo: photo, enabled: enabled, timeline: timeline, order: library.photos)
+        }
+        #expect(request(enabled: false) == nil)
+        let analysis = try #require(request(enabled: true))
+        #expect(analysis.photo == photo)
+        #expect(analysis.nearby == [library.photos[0].id, library.photos[2].id])
+        #expect(!analysis.group.contains(photo))
+    }
+
     @Test func openingTheCurrentPhotoDoesNotCancelItsAnalysis() async throws {
         let fixture = try PipelinePhotoFixture()
         defer { fixture.remove() }
@@ -218,68 +232,6 @@ struct PipelineFocusRegionTests {
                 set: { byIdentity[$0] },
                 regionScheduler: scheduler),
             pipeline: pipeline, scheduler: scheduler, reads: reads, faces: faceGate)
-    }
-}
-
-extension HostedPresentationTests {
-
-    @Test func detailViewSkipsFocusAnalysisWhenOverlayIsOff() async throws {
-        try await withWindow { window in
-            let source = GatedFocusPresentationImages()
-            let browsing = BrowsingModel(library: TestLibrary.sample())
-            browsing.openFolder()
-            browsing.showsFocusRegions = false
-            let first = browsing.photos[2].id
-            browsing.openPhoto(first)
-            window.rootViewController = UIHostingController(
-                rootView: DetailScreen(browsing: browsing, images: source)
-                    .environment(SettingsStore.sample))
-            window.makeKeyAndVisible()
-
-            try await waitFor { source.prefetchedCount == 1 }
-            #expect(source.analyzeCalls.isEmpty)
-
-            // Toggling Focus Regions On triggers analysis for the visible photo cleanly.
-            browsing.showsFocusRegions = true
-            try await waitFor { source.analyzeCalls == [first] }
-        }
-    }
-}
-
-@MainActor
-private final class GatedFocusPresentationImages: DetailImageSource, DetailRegionSharpnessSource {
-    private let sample = SampleDetailImages()
-    private(set) var analyzeCalls: [PhotoIdentity] = []
-    private(set) var prefetchedCount = 0
-
-    func placeholder(for photo: PhotoIdentity, gridThumbnails: any GridThumbnailSource) async
-        -> CGImage?
-    {
-        await sample.placeholder(for: photo, gridThumbnails: gridThumbnails)
-    }
-
-    func prepare(_ window: DetailPhotoWindow) async {
-        await sample.prepare(window)
-    }
-
-    func image(for photo: PhotoIdentity, request: DetailPixelRequest) async -> DetailImageOutcome {
-        await sample.image(for: photo, request: request)
-    }
-
-    func prefetch(_ window: DetailPhotoWindow, renderAhead: Bool) async {
-        await sample.prefetch(window, renderAhead: renderAhead)
-        prefetchedCount += 1
-    }
-
-    func analyzeRegions(
-        for photo: PhotoIdentity,
-        group: [PhotoIdentity],
-        nearby: [PhotoIdentity],
-        onAutofocus: @escaping @Sendable (RegionSharpnessPathResult) -> Void
-    ) async -> RegionSharpnessAnalysis? {
-        analyzeCalls.append(photo)
-        return await sample.analyzeRegions(
-            for: photo, group: group, nearby: nearby, onAutofocus: onAutofocus)
     }
 }
 

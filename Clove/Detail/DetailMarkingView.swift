@@ -285,6 +285,17 @@ struct DetailMarkingView: View {
         _widePresentation = State(initialValue: initialPresentation)
     }
 
+    private var previewRequest: DetailPreviewRequest {
+        DetailPreviewRequest(photo: photo.id, size: viewSize, nativeEdge: probe.nativeEdge)
+    }
+
+    private var prefetchOrder: DetailDisplayOrder? {
+        guard previewRequest.screenPixels != nil, currentWindow?.current.photo == photo.id else {
+            return nil
+        }
+        return DetailDisplayOrder(photo: photo.id, order: order.map(\.id))
+    }
+
     var body: some View {
         detailLayout
             .focusable()
@@ -350,11 +361,18 @@ struct DetailMarkingView: View {
             .onChange(of: tapPickerDismissTrigger) { _, _ in
                 gridPickerDismissToken += 1
             }
-            .task(id: photo.id) {
-                await loadPreview(for: photo)
+            .task(id: previewRequest) {
+                if let screenPixels = previewRequest.screenPixels {
+                    await loadPreview(for: photo, screenPixels: screenPixels)
+                } else if shown == nil {
+                    _ = await showPlaceholderWhileLoading(for: photo.id)
+                }
             }
-            .task(id: DetailDisplayOrder(photo: photo.id, order: order.map(\.id))) {
-                await refreshPrefetchForOrderChange(for: photo)
+            .task(id: prefetchOrder) {
+                if let prefetchOrder, let screenPixels = previewRequest.screenPixels {
+                    await refreshPrefetchForOrderChange(
+                        for: photo, targetOrder: prefetchOrder, screenPixels: screenPixels)
+                }
             }
             .task(
                 id: DetailFocusTrigger(
@@ -2127,7 +2145,11 @@ struct DetailMarkingView: View {
         let analysisID = UUID()
         focusAnalysisID = analysisID
         let orientation = browsing.displayOrientation(for: photo.id)
-        guard browsing.showsFocusRegions else {
+        guard
+            let request = DetailFocusRequest(
+                photo: photo.id, enabled: browsing.showsFocusRegions, timeline: timeline,
+                order: order)
+        else {
             focusRegionState = DetailFocusRegionState(displayOrientation: orientation)
             applyAsyncRecenterIfNeeded(for: photo.id, isFinalResult: true)
             return
@@ -2138,16 +2160,8 @@ struct DetailMarkingView: View {
             applyAsyncRecenterIfNeeded(for: photo.id, isFinalResult: true)
             return
         }
-        let group =
-            timeline.activeGroup(containing: photo.id)?.visibleMembers.map(\.id).filter {
-                $0 != photo.id
-            } ?? []
-        let position = order.firstIndex(where: { $0.id == photo.id }) ?? 0
-        let nearby = [position - 1, position + 1].compactMap { index in
-            order.indices.contains(index) ? order[index].id : nil
-        }
         let analysis = await source.analyzeRegions(
-            for: photo.id, group: group, nearby: nearby
+            for: request.photo, group: request.group, nearby: request.nearby
         ) { result in
             Task { @MainActor in
                 guard focusAnalysisID == analysisID else { return }
@@ -2173,7 +2187,7 @@ struct DetailMarkingView: View {
     /// photo that was on screen a moment ago; a refused or unreadable file is final and shown as
     /// its own state. The neighbours' previews are prefetched after the photo's own pixels are on
     /// screen, so a swipe to them is cheap (G1 scheduling row).
-    private func loadPreview(for photo: GridPhoto) async {
+    private func loadPreview(for photo: GridPhoto, screenPixels: Int) async {
         let arrivalID = PerformanceSignpost.detailArrival.makeSignpostID()
         var screenArrivalInterval: OSSignpostIntervalState? = PerformanceSignpost.detailArrival
             .beginInterval("DetailArrivalToScreen", id: arrivalID)
@@ -2195,14 +2209,7 @@ struct DetailMarkingView: View {
         upgradeTask?.cancel()
         isLoadingFit = true
         loadedOrder = DetailDisplayOrder(photo: photo.id, order: order.map(\.id))
-        keepsPosition =
-            previousPhoto.map { previous in
-                previous != photo.id
-                    && (expandedGroup?.visibleMembers.contains(where: { $0.id == previous })
-                        ?? false)
-                    && (expandedGroup?.visibleMembers.contains(where: { $0.id == photo.id })
-                        ?? false)
-            } ?? false
+        keepsPosition = expandedGroup?.keepsZoom(from: previousPhoto, to: photo.id) == true
         previousPhoto = photo.id
         // Only members within Group Focus share a crop; every other photo change returns to fit
         // (#302, #304). A retained zoom across unrelated photos would open on an arbitrary region
@@ -2263,55 +2270,24 @@ struct DetailMarkingView: View {
         var previewPrefetchTask: Task<Void, Never>?
         defer { previewPrefetchTask?.cancel() }
 
-        let window: DetailPhotoWindow
-        var presentedWarm = false
-        if viewSize != .zero, let screen = probe.container?.window?.windowScene?.screen {
-            // Keep the full-screen native long edge across Duo split toggles: reducing to a 70%
-            // split edge saves only ~6% on screen RAW render time while forcing ~280 ms re-renders
-            // whenever split presets change.
-            let screenPixels = Int(max(screen.nativeBounds.width, screen.nativeBounds.height))
-            let candidateWindow = photoWindow(for: photo, screenPixels: screenPixels)
-            if let warm = images.warmImage(for: photo.id, request: candidateWindow.request()) {
-                window = candidateWindow
-                currentWindow = window
-                previousPosition = window.current.position
-                show(warm)
-                presentedWarm = true
-                if let interval = previewArrivalInterval {
-                    previewArrivalInterval = nil
-                    PerformanceSignpost.detailArrival.endInterval(
-                        "DetailArrivalToPreview", interval)
-                }
-                await images.prepare(window)
-                guard !Task.isCancelled else { return }
-                previewPrefetchTask = Task { await images.prefetchPreviews(window) }
-            } else {
-                guard await showPlaceholderWhileLoading(for: photo.id) else { return }
-                window = candidateWindow
-                currentWindow = window
-                previousPosition = window.current.position
-                await images.prepare(window)
-                guard !Task.isCancelled else { return }
-            }
-        } else {
+        let window = photoWindow(for: photo, screenPixels: screenPixels)
+        let warm = images.warmImage(for: photo.id, request: window.request())
+        if warm == nil {
             guard await showPlaceholderWhileLoading(for: photo.id) else { return }
-            // Wait for the display, not just layout: the first render must use the
-            // same physical screen edge as later photos and their held-render keys.
-            for _ in 0..<120 {
-                guard !Task.isCancelled else { return }
-                if viewSize != .zero, probe.container?.window?.windowScene != nil { break }
-                try? await Task.sleep(for: .milliseconds(16))
+        }
+        currentWindow = window
+        previousPosition = window.current.position
+        if let warm {
+            show(warm)
+            if let interval = previewArrivalInterval {
+                previewArrivalInterval = nil
+                PerformanceSignpost.detailArrival.endInterval("DetailArrivalToPreview", interval)
             }
-            guard !Task.isCancelled, let screen = probe.container?.window?.windowScene?.screen
-            else {
-                return
-            }
-            let screenPixels = Int(max(screen.nativeBounds.width, screen.nativeBounds.height))
-            window = photoWindow(for: photo, screenPixels: screenPixels)
-            currentWindow = window
-            previousPosition = window.current.position
-            await images.prepare(window)
-            guard !Task.isCancelled else { return }
+        }
+        await images.prepare(window)
+        guard !Task.isCancelled else { return }
+        if warm != nil {
+            previewPrefetchTask = Task { await images.prefetchPreviews(window) }
         }
 
         let request = window.request()
@@ -2321,7 +2297,7 @@ struct DetailMarkingView: View {
             if Task.isCancelled { return }
             switch outcome {
             case .image(let image):
-                if !presentedWarm
+                if warm == nil
                     || image.image !== shown?.image
                     || image.quality != shown?.quality
                     || image.source != shown?.source
@@ -2366,7 +2342,7 @@ struct DetailMarkingView: View {
             case .deferred:
                 attempts += 1
                 guard attempts < 3 else {
-                    if !presentedWarm { phase = .deferred }
+                    if warm == nil { phase = .deferred }
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(120))
@@ -2377,28 +2353,11 @@ struct DetailMarkingView: View {
     /// Updates `DetailPhotoWindow` prefetch neighbours when the active level or filter order
     /// changes without changing `photo.id` (e.g. expanding/collapsing on the representative photo),
     /// keeping the shown pixels and zoom untouched (issue #304, decision 3).
-    private func refreshPrefetchForOrderChange(for photo: GridPhoto) async {
-        let targetOrder = DetailDisplayOrder(photo: photo.id, order: order.map(\.id))
+    private func refreshPrefetchForOrderChange(
+        for photo: GridPhoto, targetOrder: DetailDisplayOrder, screenPixels: Int
+    ) async {
         guard loadedOrder?.photo == photo.id, loadedOrder != targetOrder else { return }
-        for _ in 0..<120 {
-            guard !Task.isCancelled else { return }
-            if currentWindow?.current.photo == photo.id,
-                viewSize != .zero,
-                probe.container?.window?.windowScene != nil
-            {
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(16))
-        }
-        guard !Task.isCancelled,
-            currentWindow?.current.photo == photo.id,
-            viewSize != .zero,
-            let screen = probe.container?.window?.windowScene?.screen
-        else {
-            return
-        }
         loadedOrder = targetOrder
-        let screenPixels = Int(max(screen.nativeBounds.width, screen.nativeBounds.height))
         let window = photoWindow(for: photo, screenPixels: screenPixels)
         currentWindow = window
         previousPosition = window.current.position
@@ -2412,21 +2371,15 @@ struct DetailMarkingView: View {
     }
 
     private func showPlaceholderWhileLoading(for photoID: PhotoIdentity) async -> Bool {
-        let retainedPixels = shown?.image ?? placeholder
-        shown = nil
-        shownPhoto = nil
-        if case .image(let cachedThumbnail) = browsing.thumbnails.cachedThumbnail(for: photoID) {
-            phase = .placeholder(cachedThumbnail)
-            return true
-        }
-        phase = .placeholder(retainedPixels)
-        let thumbnail = await images.placeholder(
-            for: photoID, gridThumbnails: browsing.thumbnails)
-        guard !Task.isCancelled else { return false }
-        if let thumbnail {
-            phase = .placeholder(thumbnail)
-        }
-        return true
+        return await DetailPendingThumbnail.show(
+            previous: shown?.image ?? placeholder,
+            cached: browsing.thumbnails.cachedThumbnail(for: photoID),
+            load: { await images.placeholder(for: photoID, gridThumbnails: browsing.thumbnails) },
+            display: { pixels in
+                phase = .placeholder(pixels)
+                shown = nil
+                shownPhoto = nil
+            })
     }
 
     /// Shows pixels, keeping the zoom and the position the policy keeps.
@@ -2618,7 +2571,7 @@ struct DetailMarkingView: View {
         guard let shown, shown.limitation == nil else { return }
         let renderAhead =
             shown.quality == .screenRAW || shown.quality == .nativeRAW || !shown.hasRAW
-        await images.prefetch(window, renderAhead: renderAhead)
+        await images.prefetch(currentWindow ?? window, renderAhead: renderAhead)
     }
 
     // MARK: - Zoom

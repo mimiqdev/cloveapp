@@ -1,6 +1,12 @@
 import CloveCore
 import SwiftUI
 
+extension ThemeAppearance {
+    init(sceneStyle: UIUserInterfaceStyle?) {
+        self = sceneStyle == .dark ? .dark : .light
+    }
+}
+
 /// Reports the device's light or dark style, which a `.preferredColorScheme` override cannot change.
 ///
 /// `RootView` sets the hosting view's color scheme from the theme in effect, so it must not read
@@ -76,9 +82,10 @@ struct SystemAppearanceReader: UIViewRepresentable {
 
         /// Reads the window scene's style, never the hosting controller's or window's overridden one.
         func report() {
-            guard let style = window?.windowScene?.traitCollection.userInterfaceStyle
-            else { return }
-            onChange(style == .dark ? .dark : .light)
+            guard let style = window?.windowScene?.traitCollection.userInterfaceStyle else {
+                return
+            }
+            onChange(ThemeAppearance(sceneStyle: style))
         }
     }
 }

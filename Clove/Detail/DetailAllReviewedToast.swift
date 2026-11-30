@@ -12,6 +12,11 @@ struct DetailAllReviewedToast: Equatable, Sendable {
         self.totalCount = max(totalCount, 0)
     }
 
+    init?(hadUnmarkedBefore: Bool, countsAfter: SidebarCounts) {
+        guard hadUnmarkedBefore, countsAfter.all > 0, countsAfter.unmarked == 0 else { return nil }
+        self.init(totalCount: countsAfter.all)
+    }
+
     func localizedMessage(language: ResolvedAppLanguage) -> String {
         AppLocalization.format("All %lld reviewed", language: language, Int64(totalCount))
     }

@@ -138,6 +138,9 @@ struct DesignGalleryScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(candidate == mode ? .isSelected : [])
+                .accessibilityValue(
+                    candidate == .system ? systemAppearance.rawValue.capitalized : ""
+                )
                 .accessibilityIdentifier("clove.design.gallery.mode.\(candidate.id)")
             }
         }

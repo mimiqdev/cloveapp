@@ -158,6 +158,8 @@ final class CloveFlowTests: XCTestCase {
         ])
         defer { app.terminate() }
         app.openSampleFolder()
+        let lastCell = app.clove("grid.photo.mmq02713")
+        XCTAssertFalse(lastCell.isHittable)
         app.clove("grid.group.burst-2696").tapWhenReady()
         app.clove("detail.filmstrip.group.gridPicker").tapWhenReady()
         app.clove("detail.groupPicker.photo.mmq02806").tapWhenReady()
@@ -169,6 +171,15 @@ final class CloveFlowTests: XCTestCase {
         app.clove("detail.fileName").expectLabel("MMQ02696.ARW")
         app.clove("detail.preview").swipeLeft()
         app.clove("detail.fileName").expectLabel("MMQ02699.ARW")
+
+        let lastSlot = app.clove("detail.filmstrip.mmq02713")
+        for _ in 0..<5 where !lastSlot.isHittable {
+            app.clove("detail.filmstrip.timeline").swipeLeft()
+        }
+        lastSlot.tapWhenReady()
+        app.clove("detail.fileName").expectLabel("MMQ02713.ARW")
+        app.clove("nav.back").tapWhenReady()
+        expectUI("Back reveals the selected photo in the grid") { lastCell.isHittable }
     }
 
     @MainActor
@@ -227,8 +238,9 @@ final class CloveFlowTests: XCTestCase {
             app.terminate()
         }
         app.openSampleFolder()
-        XCUIDevice.shared.orientation = .landscapeLeft
         app.clove("grid.photo.mmq02683").tapWhenReady()
+        app.clove("detail.fileName").expectLabel("MMQ02683.ARW")
+        XCUIDevice.shared.orientation = .landscapeLeft
         app.clove("detail.compare").tapWhenReady()
         app.clove("compare.paneA.header").tapWhenReady()
         let active = app.clove("compare.paneA.badge")

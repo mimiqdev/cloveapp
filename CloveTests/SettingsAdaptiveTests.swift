@@ -8,6 +8,13 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct SettingsAdaptiveTests {
+    @Test func systemAppearanceResolvesTheSceneStyle() {
+        #expect(ThemeAppearance(sceneStyle: nil) == .light)
+        #expect(ThemeAppearance(sceneStyle: .unspecified) == .light)
+        #expect(ThemeAppearance(sceneStyle: .dark) == .dark)
+        #expect(ThemeAppearance(sceneStyle: .light) == .light)
+    }
+
     @Test func wideLayoutRequiresRegularSizeClassAndSufficientWidth() {
         #expect(SettingsLayoutMode.isWide(horizontalSizeClass: .regular, availableWidth: 768))
         #expect(SettingsLayoutMode.isWide(horizontalSizeClass: .regular, availableWidth: 680))
@@ -213,45 +220,5 @@ struct SettingsAdaptiveTests {
         store.resetToDefaults()
         #expect(store.settings.appearance == AppearanceChoice(mode: .system, family: .default))
         #expect(persistence.load().appearance == AppearanceChoice(mode: .system, family: .default))
-    }
-}
-
-extension HostedPresentationTests {
-
-    @Test func systemAppearanceReaderTracksWindowSceneChangesAcrossWindowOverride() async throws {
-        try await withWindow { window in
-            let scene = try #require(window.windowScene)
-            let previousSceneStyle: UIUserInterfaceStyle? =
-                scene.traitOverrides.contains(UITraitUserInterfaceStyle.self)
-                ? scene.traitOverrides.userInterfaceStyle
-                : nil
-            scene.traitOverrides.userInterfaceStyle = .light
-            defer {
-                if let previousSceneStyle {
-                    scene.traitOverrides.userInterfaceStyle = previousSceneStyle
-                } else {
-                    scene.traitOverrides.remove(UITraitUserInterfaceStyle.self)
-                }
-            }
-
-            var reported: [ThemeAppearance] = []
-            window.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
-            // Simulate forced Light mode on the window while the scene changes underneath.
-            window.overrideUserInterfaceStyle = .light
-            let host = UIHostingController(
-                rootView: SystemAppearanceReader { appearance in
-                    if reported.last != appearance { reported.append(appearance) }
-                })
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-
-            try await waitFor { reported.last == .light }
-
-            scene.traitOverrides.userInterfaceStyle = .dark
-            try await waitFor { reported.last == .dark }
-
-            scene.traitOverrides.userInterfaceStyle = .light
-            try await waitFor { reported.last == .light }
-        }
     }
 }

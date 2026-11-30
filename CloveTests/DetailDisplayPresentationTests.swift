@@ -674,6 +674,69 @@ struct DetailDisplayPresentationTests {
         #expect(scroll.zoomScale == 1)
     }
 
+    @Test func photoPreviewReturnsWhenThePadRegainsRegularWidth() {
+        let presentations = [true, false, true].map { regular in
+            DetailPresentationPolicy(
+                isRegularWidth: regular, isDuoExpanded: false, isDuoCover: false,
+                hasFoldRegion: false, availableWidth: regular ? 1024 : 393, availableHeight: 768
+            ).effectivePresentation(for: .photoPreview)
+        }
+        #expect(presentations == [.photoPreview, .focus, .photoPreview])
+    }
+
+    @Test func previewWaitsForLayoutAndWindowInEitherOrder() {
+        let photo = TestLibrary.sample().photos[0].id
+        func request(_ size: CGSize, _ edge: Int?) -> DetailPreviewRequest {
+            DetailPreviewRequest(photo: photo, size: size, nativeEdge: edge)
+        }
+        let size = CGSize(width: 390, height: 840)
+        let ready = request(size, 2556)
+        #expect(request(.zero, 2556).screenPixels == nil)
+        #expect(request(size, nil).screenPixels == nil)
+        #expect(ready.screenPixels == 2556)
+        #expect(ready != request(size, nil))
+        #expect(ready != request(.zero, 2556))
+        #expect(ready == request(CGSize(width: 680, height: 420), 2556))
+    }
+
+    @Test func steppingWithinAGroupPreservesZoomAndLeavingReturnsToFit() throws {
+        let library = TestLibrary.sample()
+        let timeline = DetailTimeline(
+            photos: library.photos, groups: library.groups, groupsEnabled: true)
+        let first = try #require(library.groups.first?.members.first)
+        let group = try #require(timeline.activeGroup(containing: first))
+        let second = try #require(group.visibleMembers.first { $0.id != first }?.id)
+        let outside = try #require(
+            library.photos.first { timeline.activeGroup(containing: $0.id) == nil }?.id)
+        #expect(group.keepsZoom(from: first, to: second))
+        #expect(!group.keepsZoom(from: second, to: outside))
+        #expect(!group.keepsZoom(from: outside, to: first))
+        #expect(!group.keepsZoom(from: nil, to: first))
+    }
+
+    @Test func pendingPhotoKeepsPreviousPixelsUntilItsThumbnailArrives() async throws {
+        let previous = try testPixels(gray: 0)
+        let thumbnail = try testPixels(gray: 1)
+        var displayed: [CGImage?] = []
+        let ready = await DetailPendingThumbnail.show(previous: previous, cached: nil) {
+            #expect(displayed.count == 1 && displayed[0] === previous)
+            return thumbnail
+        } display: {
+            displayed.append($0)
+        }
+        #expect(ready)
+        #expect(displayed.count == 2 && displayed[1] === thumbnail)
+
+        displayed.removeAll()
+        _ = await DetailPendingThumbnail.show(previous: previous, cached: .image(thumbnail)) {
+            Issue.record("A cached thumbnail should bypass the asynchronous source")
+            return nil
+        } display: {
+            displayed.append($0)
+        }
+        #expect(displayed.count == 1 && displayed[0] === thumbnail)
+    }
+
     private func testPixels(gray: CGFloat) throws -> CGImage {
         let context = try #require(
             CGContext(
@@ -783,140 +846,6 @@ struct DetailDisplayPresentationTests {
     }
 }
 
-extension HostedPresentationTests {
-
-    @Test func steppingWithinAGroupPreservesZoomAndLeavingReturnsToFit() async throws {
-        let browsing = BrowsingModel(library: TestLibrary.sample())
-        browsing.openFolder()
-        try await waitFor { !browsing.isFolderOpening }
-        let group = try #require(browsing.groups.first { $0.members.count >= 2 })
-        let outside = try #require(browsing.photos.first { !group.members.contains($0.id) })
-        let source = ObservedDetailImages()
-        browsing.openGroup(group.id, on: group.members[0])
-        try await withWindow { window in
-            window.rootViewController = UIHostingController(
-                rootView: DetailScreen(browsing: browsing, images: source)
-                    .environment(SettingsStore.sample))
-            window.makeKeyAndVisible()
-            try await waitFor {
-                guard let expected = source.deliveredImages[group.members[0]] else { return false }
-                return self.firstSubview(DetailZoomContainerView.self, in: window)?.displayedImage
-                    === expected
-            }
-            let preview = try #require(firstSubview(DetailZoomContainerView.self, in: window))
-            preview.onDoubleTap?(.center)
-            try await waitFor { preview.isZoomed }
-            browsing.selectGroupPhoto(group.members[1])
-            try await waitFor {
-                guard let expected = source.deliveredImages[group.members[1]] else { return false }
-                return preview.displayedImage === expected
-            }
-            #expect(preview.isZoomed)
-            browsing.openPhoto(outside.id)
-            try await waitFor {
-                guard let expected = source.deliveredImages[outside.id] else { return false }
-                return !preview.isZoomed && preview.displayedImage === expected
-            }
-        }
-    }
-
-    @Test func uncachedPhotoShowsItsGridThumbnailWhileDetailIsPending() async throws {
-        try await withWindow { window in
-            let sample = TestLibrary.sample()
-            let first = sample.photos[2]
-            let next = sample.photos[3]
-            let coldThumbnails = ColdSwitchThumbnailSource(inner: sample.thumbnails)
-            coldThumbnails.coldMissPhotos.insert(next.id)
-            let library = ColdDetailSwitchLibrary(base: sample, thumbnails: coldThumbnails)
-            let browsing = BrowsingModel(library: library)
-            browsing.openFolder()
-            let source = ObservedDetailImages(heldPhoto: next.id)
-            defer {
-                source.placeholderGate.continuation.finish()
-                source.imageGate.continuation.finish()
-            }
-            browsing.openPhoto(first.id)
-            window.rootViewController = UIHostingController(
-                rootView: DetailScreen(browsing: browsing, images: source)
-                    .environment(SettingsStore.sample))
-            window.makeKeyAndVisible()
-            try await waitFor {
-                guard let expectedScreen = source.deliveredImages[first.id] else { return false }
-                return self.firstSubview(DetailZoomContainerView.self, in: window)?.displayedImage
-                    === expectedScreen
-            }
-            let preview = try #require(firstSubview(DetailZoomContainerView.self, in: window))
-            let firstImage = try #require(preview.displayedImage)
-            var showedBlankImage = false
-            preview.onDisplayedImageChange = { image in
-                if image == nil { showedBlankImage = true }
-            }
-            defer { preview.onDisplayedImageChange = nil }
-            browsing.openPhoto(next.id)
-            try await waitFor { source.requestedPlaceholder }
-            #expect(preview.displayedImage === firstImage)
-            source.placeholderGate.continuation.finish()
-            try await waitFor { source.requestedImage }
-            let thumbnail = try #require(coldThumbnails.deliveredByPhoto[next.id])
-            try await waitFor { preview.displayedImage === thumbnail }
-            #expect(!showedBlankImage)
-            #expect(!(preview.accessibilityValue ?? "").localizedCaseInsensitiveContains("loading"))
-            @MainActor func hasLoadingCue(_ view: UIView) -> Bool {
-                if view is UIActivityIndicatorView { return true }
-                if (view.accessibilityValue ?? "").localizedCaseInsensitiveContains("loading") {
-                    return true
-                }
-                if let text = (view as? UILabel)?.text,
-                    text.localizedCaseInsensitiveContains("loading")
-                {
-                    return true
-                }
-                return view.subviews.contains(where: hasLoadingCue)
-            }
-            #expect(!hasLoadingCue(window))
-        }
-    }
-
-}
-
-@MainActor
-private final class ObservedDetailImages: DetailImageSource {
-    let placeholderGate = AsyncStream<Void>.makeStream()
-    let imageGate = AsyncStream<Void>.makeStream()
-    private(set) var requestedPlaceholder = false
-    private(set) var requestedImage = false
-    private(set) var deliveredImages: [PhotoIdentity: CGImage] = [:]
-    private let sample = SampleDetailImages()
-    private let heldPhoto: PhotoIdentity?
-
-    init(heldPhoto: PhotoIdentity? = nil) { self.heldPhoto = heldPhoto }
-
-    func placeholder(for photo: PhotoIdentity, gridThumbnails: any GridThumbnailSource) async
-        -> CGImage?
-    {
-        if photo == heldPhoto {
-            requestedPlaceholder = true
-            for await _ in placeholderGate.stream {}
-        }
-        guard
-            case .image(let pixels) = await gridThumbnails.thumbnail(for: photo, priority: .visible)
-        else { return nil }
-        return pixels
-    }
-
-    func image(for photo: PhotoIdentity, request: DetailPixelRequest) async -> DetailImageOutcome {
-        if photo == heldPhoto {
-            requestedImage = true
-            for await _ in imageGate.stream {}
-        }
-        let outcome = await sample.image(for: photo, request: request)
-        if request.need != .preview, case .image(let image) = outcome {
-            deliveredImages[photo] = image.image
-        }
-        return outcome
-    }
-}
-
 @MainActor
 private final class RefusedPlaceholderThumbnails: GridThumbnailSource {
     private(set) var requests = 0
@@ -985,56 +914,4 @@ private final class DetailMutableTouch: UITouch {
         guard let targetView, let view, view !== targetView else { return locationPoint }
         return targetView.convert(locationPoint, to: view)
     }
-}
-
-@MainActor
-private final class ColdSwitchThumbnailSource: GridThumbnailSource {
-    private let inner: any GridThumbnailSource
-    var coldMissPhotos: Set<PhotoIdentity> = []
-    private(set) var deliveredByPhoto: [PhotoIdentity: CGImage] = [:]
-
-    init(inner: any GridThumbnailSource = SampleGridThumbnails()) {
-        self.inner = inner
-    }
-
-    func cachedThumbnail(for photo: PhotoIdentity) -> GridThumbnailOutcome? {
-        if coldMissPhotos.contains(photo) {
-            return nil
-        }
-        return inner.cachedThumbnail(for: photo)
-    }
-
-    func thumbnail(for photo: PhotoIdentity, priority: GridThumbnailPriority) async
-        -> GridThumbnailOutcome
-    {
-        let outcome = await inner.thumbnail(for: photo, priority: priority)
-        if case .image(let pixels) = outcome {
-            deliveredByPhoto[photo] = pixels
-        }
-        return outcome
-    }
-
-    func companions(for photo: PhotoIdentity) -> GridCompanions {
-        inner.companions(for: photo)
-    }
-}
-
-@MainActor
-private final class ColdDetailSwitchLibrary: FolderLibrary {
-    let folder: FolderIdentity
-    let photos: [GridPhoto]
-    let groups: [BrowsingGroup]
-    let thumbnails: any GridThumbnailSource
-    let detailImages: any DetailImageSource
-    let updates: AsyncStream<FolderLibraryUpdate>
-
-    init(base: TestLibrary, thumbnails: any GridThumbnailSource) {
-        self.folder = base.folder
-        self.photos = base.photos
-        self.groups = base.groups
-        self.thumbnails = thumbnails
-        self.detailImages = base.detailImages
-        self.updates = base.updates
-    }
-
 }
