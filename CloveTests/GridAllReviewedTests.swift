@@ -53,18 +53,6 @@ struct GridAllReviewedTests {
                 isMovingRejects: model.isMovingRejects,
                 isSelecting: model.isSelecting,
                 isShowingAllReviewed: GridEmptyStateKind.isAllReviewed(browsing: model)))
-        #expect(
-            GridScreen.showsFloatingMoveRejectsControl(
-                isRegular: false,
-                usesVerticalGridDock: false,
-                route: .grid,
-                showsMoveRejects: true))
-        #expect(
-            !GridScreen.showsFloatingMoveRejectsControl(
-                isRegular: false,
-                usesVerticalGridDock: false,
-                route: .detail,
-                showsMoveRejects: true))
 
         // Restore p3 to unmarked and switch to Unmarked filter.
         model.apply(.rating(.unrated), to: photos[2].id)

@@ -38,6 +38,25 @@ struct DetailPresentationTests {
                 == .photoPreview)
     }
 
+    @Test(arguments: [true, false])
+    func unfoldedDuoResolvesPhotoPreviewOnlyInMeasuredLandscape(hasFoldRegion: Bool) {
+        func layout(_ width: Double, _ height: Double) -> DetailPresentationPolicy {
+            DetailPresentationPolicy(
+                isRegularWidth: true, isPhone: true, isDuoExpanded: true, isDuoCover: false,
+                hasFoldRegion: hasFoldRegion, availableWidth: width, availableHeight: height)
+        }
+
+        for policy in [layout(0, 0), layout(870, 0), layout(678, 678), layout(678, 870)] {
+            #expect(!policy.supportsPhotoPreview)
+            #expect(policy.effectivePresentation(for: .photoPreview) == .focus)
+            #expect(policy.effectivePresentation(for: .grid) == .grid)
+        }
+        let landscape = layout(870, 678)
+        #expect(landscape.supportsPhotoPreview)
+        #expect(landscape.effectivePresentation(for: .photoPreview) == .photoPreview)
+        #expect(landscape.effectivePresentation(for: .focus) == .focus)
+    }
+
     @Test func availabilityPolicyCoversWideIPadExpandedDuoCompactAndFold() {
         let wideIPad = DetailPresentationPolicy(
             isRegularWidth: true, isDuoExpanded: false, isDuoCover: false,
@@ -64,19 +83,6 @@ struct DetailPresentationTests {
         #expect(!duoCover.supportsPhotoPreview)
         #expect(duoCover.effectivePresentation(for: .photoPreview) == .focus)
 
-        let duoExpandedLandscape = DetailPresentationPolicy(
-            isRegularWidth: true, isDuoExpanded: true, isDuoCover: false,
-            hasFoldRegion: true, availableWidth: 870, availableHeight: 678)
-        #expect(duoExpandedLandscape.supportsPhotoPreview)
-        #expect(duoExpandedLandscape.effectivePresentation(for: .photoPreview) == .photoPreview)
-
-        let duoExpandedPortraitFold = DetailPresentationPolicy(
-            isRegularWidth: true, isDuoExpanded: true, isDuoCover: false,
-            hasFoldRegion: true, availableWidth: 678, availableHeight: 870)
-        #expect(!duoExpandedPortraitFold.supportsPhotoPreview)
-        #expect(duoExpandedPortraitFold.effectivePresentation(for: .photoPreview) == .focus)
-        #expect(duoExpandedPortraitFold.effectivePresentation(for: .grid) == .grid)
-
         // Ordinary Max/Plus iPhones report regular horizontal size class in landscape, but must
         // always enter Focus View rather than 30/70 Photo Preview.
         let maxIPhoneLandscape = DetailPresentationPolicy(
@@ -92,12 +98,5 @@ struct DetailPresentationTests {
             hasFoldRegion: false, availableWidth: 852, availableHeight: 393)
         #expect(!compactIPhoneLandscape.supportsPhotoPreview)
         #expect(compactIPhoneLandscape.effectivePresentation(for: .photoPreview) == .focus)
-
-        let duoExpandedWithPhoneIdiom = DetailPresentationPolicy(
-            isRegularWidth: true, isPhone: true, isDuoExpanded: true, isDuoCover: false,
-            hasFoldRegion: true, availableWidth: 870, availableHeight: 678)
-        #expect(duoExpandedWithPhoneIdiom.supportsPhotoPreview)
-        #expect(
-            duoExpandedWithPhoneIdiom.effectivePresentation(for: .photoPreview) == .photoPreview)
     }
 }

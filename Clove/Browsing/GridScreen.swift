@@ -141,10 +141,10 @@ struct GridScreen: View {
     static func showsFloatingMoveRejectsControl(
         isRegular: Bool,
         usesVerticalGridDock: Bool,
-        route: BrowsingRoute,
+        route: BrowserRoute,
         showsMoveRejects: Bool
     ) -> Bool {
-        !isRegular && !usesVerticalGridDock && route != .detail && showsMoveRejects
+        !isRegular && !usesVerticalGridDock && route == .grid && showsMoveRejects
     }
 
     static func showsMoveRejectsControl(
@@ -164,13 +164,10 @@ struct GridScreen: View {
     }
 
     private var activeToastKey: String? {
-        if !(usesDock && browsing.state.route == .detail),
-            browsing.failureToastMessage != nil
-        {
+        if browsing.failureToastMessage != nil {
             return "failure-\(browsing.failureToastBurst)"
         }
-        if !(usesDock && browsing.state.route == .detail),
-            let message = browsing.photosSaveToastMessage,
+        if let message = browsing.photosSaveToastMessage,
             browsing.isPhotosSaveToastVisible
         {
             return "photosSave-\(browsing.photosSaveToastAttempt)-\(message)"
@@ -210,7 +207,7 @@ struct GridScreen: View {
     }
 
     var body: some View {
-        surface
+        surfaceWithPresentations
             .background(Color.clove.bg.canvas)
             .onGeometryChange(for: CGSize.self) {
                 $0.size
@@ -251,6 +248,10 @@ struct GridScreen: View {
                     presentation = .focus
                 }
             }
+    }
+
+    private var gridWithChrome: some View {
+        grid
             .overlay(alignment: .bottomTrailing) {
                 if showsFloatingMoveRejects {
                     MoveRejectsButton(identifier: "clove.grid.moveRejects") {
@@ -271,7 +272,7 @@ struct GridScreen: View {
                 value: showsFloatingMoveRejects
             )
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isSelecting && !(usesDock && browsing.state.route == .detail) {
+                if isSelecting {
                     GridBatchBar(
                         browsing: browsing,
                         cells: cells,
@@ -314,9 +315,7 @@ struct GridScreen: View {
             }
             .tapPickerContainer(dismissWhen: tapPickerDismissTrigger)
             .overlay(alignment: .bottom) {
-                if !(usesDock && browsing.state.route == .detail),
-                    let message = browsing.failureToastMessage
-                {
+                if let message = browsing.failureToastMessage {
                     Toast(
                         message: AppLocalization.string(message, language: language),
                         identifier: "clove.save.toast"
@@ -326,8 +325,7 @@ struct GridScreen: View {
                     .transition(
                         CloveMotion.slideTransition(
                             edge: .bottom, offset: 12, reduceMotion: reduceMotion))
-                } else if !(usesDock && browsing.state.route == .detail),
-                    let photosToast = browsing.photosSaveToastMessage,
+                } else if let photosToast = browsing.photosSaveToastMessage,
                     browsing.isPhotosSaveToastVisible
                 {
                     Toast(
@@ -335,10 +333,7 @@ struct GridScreen: View {
                         identifier: "clove.photos.toast"
                     )
                     .padding(.horizontal)
-                    .padding(
-                        .bottom,
-                        (isSelecting && !(usesDock && browsing.state.route == .detail)) ? 76 : 12
-                    )
+                    .padding(.bottom, isSelecting ? 76 : 12)
                     .transition(
                         CloveMotion.slideTransition(
                             edge: .bottom, offset: 12, reduceMotion: reduceMotion))
@@ -364,6 +359,10 @@ struct GridScreen: View {
                 CloveMotion.chrome(reduceMotion: reduceMotion),
                 value: activeToastKey
             )
+    }
+
+    private var surfaceWithPresentations: some View {
+        surface
             .task(id: browsing.photosSaveToastAttempt) {
                 guard browsing.isPhotosSaveToastVisible, !TestLibrary.keepsMoveToast else {
                     return
@@ -484,7 +483,7 @@ struct GridScreen: View {
                     presentation: $presentation,
                     showsGrid: isDuoExpanded))
         } else {
-            grid
+            gridWithChrome
                 .toolbar {
                     BrowsingToolbar(
                         back: { browsing.back() }, undo: { browsing.undoLastMark() },

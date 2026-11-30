@@ -84,11 +84,8 @@ public struct DetailPresentationPolicy: Sendable, Equatable {
         }
         guard isRegularWidth, !isDuoCover else { return false }
         if isDuoExpanded {
-            if availableWidth > 0, availableHeight > 0, availableHeight > availableWidth {
-                return false
-            }
-            if hasFoldRegion { return true }
-            return availableWidth == 0 || availableWidth >= Self.duoExpandedWidthThreshold
+            guard availableHeight > 0, availableWidth > availableHeight else { return false }
+            return hasFoldRegion || availableWidth >= Self.duoExpandedWidthThreshold
         }
         let wideEnough = availableWidth == 0 || availableWidth >= Self.wideWidthThreshold
         let tallEnough = availableHeight == 0 || availableHeight >= Self.minimumHeight
