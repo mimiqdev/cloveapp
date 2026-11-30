@@ -39,22 +39,30 @@ extension HostedPresentationTests {
             }
             let grid = try #require(initialCollection)
 
-            // Scroll far down into the folder so y = 0 is off-screen, with photo #36 visible.
+            // Scroll into the folder so photo #36 is visible and photo #100 is off-screen.
             let targetIndex = 36
             let targetPath = IndexPath(item: targetIndex, section: 0)
+            let offscreenIndex = 100
+            let offscreenPath = IndexPath(item: offscreenIndex, section: 0)
             grid.scrollToItem(at: targetPath, at: .centeredVertically, animated: false)
             grid.layoutIfNeeded()
 
             try await waitFor { self.isItemVisible(at: targetPath, in: grid) }
+            #expect(!isItemVisible(at: offscreenPath, in: grid))
 
-            // Enter Detail on photo #36 and wait for DetailScreen to push.
+            // Enter Detail on photo #36, navigate to off-screen photo #100, then return to Grid.
             model.openPhoto(photos[targetIndex].id)
             try await waitFor("DetailScreen did not mount on iPhone") {
                 model.state.route == .detail
                     && self.findDetailZoomViews(in: window).count == 1
             }
 
-            // Return to Grid via Back without changing photo: the selected photo stays visible.
+            model.openPhoto(photos[offscreenIndex].id)
+            try await waitFor("DetailScreen did not advance to photo #100") {
+                model.state.currentPhoto == photos[offscreenIndex].id
+            }
+
+            // Return to Grid via Back: Grid must scroll the active off-screen photo into view.
             model.back()
             try await waitFor("Back did not return to Grid on iPhone") {
                 model.state.route == .grid
@@ -62,9 +70,9 @@ extension HostedPresentationTests {
                     && self.findDetailZoomViews(in: window).isEmpty
             }
 
-            try await waitFor("back restores the selected photo") {
+            try await waitFor("back brings the off-screen selected photo into view") {
                 guard let restored = self.findGridCollectionView(in: window) else { return false }
-                return self.isItemVisible(at: targetPath, in: restored)
+                return self.isItemVisible(at: offscreenPath, in: restored)
             }
         }
     }

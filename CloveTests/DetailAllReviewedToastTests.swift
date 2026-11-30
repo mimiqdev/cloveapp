@@ -37,6 +37,9 @@ extension HostedPresentationTests {
                 .environment(\.cloveTheme, .dark)
                 .onTapPickerFramesChange {
                     framesBox.frames = $0
+                    if $0["clove.detail.allReviewedToast"] != nil {
+                        framesBox.sawToast = true
+                    }
                 })
             host.traitOverrides.horizontalSizeClass = .compact
             window.rootViewController = host
@@ -53,18 +56,20 @@ extension HostedPresentationTests {
             await browsing.drainActions()
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
             #expect(browsing.shownMarks(for: p1).rating == fiveStars)
             #expect(browsing.sidebarCounts.unmarked == 0)
-            #expect(framesBox.frames["clove.detail.allReviewedToast"] == nil)
+            #expect(!framesBox.sawToast)
 
             // Clearing back to unmarked leaves 1 unmarked photo and does not trigger the toast.
             preview.onMarkingSwipe?(.unrated)
             await browsing.drainActions()
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
             #expect(browsing.shownMarks(for: p1).isUnmarked)
             #expect(browsing.sidebarCounts.unmarked == 1)
-            #expect(framesBox.frames["clove.detail.allReviewedToast"] == nil)
+            #expect(!framesBox.sawToast)
 
             // Marking that newly unmarked photo now transitions 1 -> 0 and shows the toast.
             preview.onMarkingSwipe?(fiveStars)
@@ -91,4 +96,5 @@ extension HostedPresentationTests {
 @MainActor
 private final class AllReviewedFrameBox {
     var frames: [String: CGRect] = [:]
+    var sawToast = false
 }
