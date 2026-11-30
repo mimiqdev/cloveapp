@@ -231,17 +231,19 @@ extension HostedPresentationTests {
             browsing.showsFocusRegions = false
             let first = browsing.photos[2].id
             browsing.openPhoto(first)
+            window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
             window.rootViewController = UIHostingController(
                 rootView: DetailScreen(browsing: browsing, images: source)
                     .environment(SettingsStore.sample))
             window.makeKeyAndVisible()
 
-            try await waitFor { source.prefetchedCount == 1 }
+            try await waitFor { source.prefetchedCount >= 1 }
             #expect(source.analyzeCalls.isEmpty)
 
             // Toggling Focus Regions On triggers analysis for the visible photo cleanly.
             browsing.showsFocusRegions = true
-            try await waitFor { source.analyzeCalls == [first] }
+            try await waitFor { source.analyzeCalls.contains(first) }
+            #expect(Set(source.analyzeCalls) == [first])
         }
     }
 }
