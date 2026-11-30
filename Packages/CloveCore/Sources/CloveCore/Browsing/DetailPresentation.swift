@@ -76,14 +76,17 @@ public struct DetailPresentationPolicy: Sendable, Equatable {
     }
 
     /// Whether the current layout can present both the 30% folder grid and the 70% photo stage.
-    /// Compact widths, ordinary phones (even at regular landscape width), Duo cover, and narrow
-    /// iPad windows retain Focus View.
+    /// Compact widths, ordinary phones (even at regular landscape width), Duo cover, Duo unfolded
+    /// portrait, and narrow iPad windows retain Focus View.
     public var supportsPhotoPreview: Bool {
         if isPhone, !isDuoExpanded, !isDuoCover, !hasFoldRegion {
             return false
         }
         guard isRegularWidth, !isDuoCover else { return false }
         if isDuoExpanded {
+            if availableWidth > 0, availableHeight > 0, availableHeight > availableWidth {
+                return false
+            }
             if hasFoldRegion { return true }
             return availableWidth == 0 || availableWidth >= Self.duoExpandedWidthThreshold
         }

@@ -130,6 +130,23 @@ struct GridScreen: View {
         GridEmptyStateKind.isAllReviewed(browsing: browsing)
     }
 
+    private var showsFloatingMoveRejects: Bool {
+        Self.showsFloatingMoveRejectsControl(
+            isRegular: isRegular,
+            usesVerticalGridDock: usesVerticalGridDock,
+            route: browsing.state.route,
+            showsMoveRejects: showsMoveRejects)
+    }
+
+    static func showsFloatingMoveRejectsControl(
+        isRegular: Bool,
+        usesVerticalGridDock: Bool,
+        route: BrowsingRoute,
+        showsMoveRejects: Bool
+    ) -> Bool {
+        !isRegular && !usesVerticalGridDock && route != .detail && showsMoveRejects
+    }
+
     static func showsMoveRejectsControl(
         moveRejectsEnabled: Bool,
         rejectedPhotoCount: Int,
@@ -235,7 +252,7 @@ struct GridScreen: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if !isRegular, !usesVerticalGridDock, showsMoveRejects {
+                if showsFloatingMoveRejects {
                     MoveRejectsButton(identifier: "clove.grid.moveRejects") {
                         presentSheet(.moveFlow(MoveRejectsFlow(browsing: browsing)))
                     }
@@ -249,9 +266,9 @@ struct GridScreen: View {
                 }
             }
             .animation(
-                (!isRegular && !usesVerticalGridDock && showsMoveRejects)
+                showsFloatingMoveRejects
                     ? CloveMotion.chrome(reduceMotion: reduceMotion) : nil,
-                value: showsMoveRejects
+                value: showsFloatingMoveRejects
             )
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if isSelecting && !(usesDock && browsing.state.route == .detail) {

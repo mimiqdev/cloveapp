@@ -73,8 +73,9 @@ struct DetailPresentationTests {
         let duoExpandedPortraitFold = DetailPresentationPolicy(
             isRegularWidth: true, isDuoExpanded: true, isDuoCover: false,
             hasFoldRegion: true, availableWidth: 678, availableHeight: 870)
-        #expect(duoExpandedPortraitFold.supportsPhotoPreview)
-        #expect(duoExpandedPortraitFold.effectivePresentation(for: .photoPreview) == .photoPreview)
+        #expect(!duoExpandedPortraitFold.supportsPhotoPreview)
+        #expect(duoExpandedPortraitFold.effectivePresentation(for: .photoPreview) == .focus)
+        #expect(duoExpandedPortraitFold.effectivePresentation(for: .grid) == .grid)
 
         // Ordinary Max/Plus iPhones report regular horizontal size class in landscape, but must
         // always enter Focus View rather than 30/70 Photo Preview.
