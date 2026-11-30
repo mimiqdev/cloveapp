@@ -330,18 +330,29 @@ final class DetailZoomContainerView: UIView, UIScrollViewDelegate, UIGestureReco
 
     var onZoomChange: ((CGFloat) -> Void)?
     weak var probe: DetailZoomProbe?
+    private var windowAttachment: Task<Void, Never>?
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        // SwiftUI may attach the view during an update. Publish the current attachment after it.
-        Task { @MainActor [weak self] in
-            guard let self, let probe, probe.container === self else { return }
-            probe.nativeEdge = window?.windowScene.map { scene in
-                let bounds = scene.screen.nativeBounds
-                return Int(max(bounds.width, bounds.height))
+        windowAttachment?.cancel()
+        guard probe != nil else { return }
+        // SwiftUI can attach the view during an update, so publish on the next main-actor turn.
+        windowAttachment = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, let probe, probe.container === self else { return }
+                if let scene = window?.windowScene {
+                    let bounds = scene.screen.nativeBounds
+                    probe.nativeEdge = Int(max(bounds.width, bounds.height))
+                    return
+                }
+                probe.nativeEdge = nil
+                guard window != nil else { return }
+                // An attached window can acquire its scene later without moving the view again.
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }
+
     var isCompareMode = false {
         didSet {
             guard oldValue != isCompareMode else { return }
