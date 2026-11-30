@@ -83,7 +83,10 @@ final class CloveFlowTests: XCTestCase {
 
     @MainActor
     func testSwipeRatingExpandsStackAndFinishesGroup() {
-        let app = launchSample(["CLOVE_TEST_LIBRARY_GROUP_STATE": "unmarked"])
+        let app = launchSample([
+            "CLOVE_TEST_LIBRARY_GROUP_STATE": "unmarked",
+            "CLOVE_TEST_LIBRARY_KEEP_TOAST": "1",
+        ])
         defer { app.terminate() }
         app.openSampleFolder()
         app.clove("grid.photo.mmq02695").tapWhenReady()
@@ -106,7 +109,7 @@ final class CloveFlowTests: XCTestCase {
 
     @MainActor
     func testFilteredRejectAndUndoRestoresCurrentPhoto() {
-        let app = launchSample()
+        let app = launchSample(["CLOVE_TEST_LIBRARY_KEEP_TOAST": "1"])
         defer { app.terminate() }
         app.openSampleFolder()
         if app.clove("sidebar.unmarked").exists {
