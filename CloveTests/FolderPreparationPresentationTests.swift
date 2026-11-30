@@ -808,7 +808,11 @@ struct FolderPreparationPresentationTests {
         let photoPreviewOverlayMinX = overlay.minX
         try await waitFor("Focus View viewport overlay did not lay out") {
             guard let preview = self.findPreview(in: window),
-                let focusOverlay = frameBox.frames["clove.detail.photoCornerOverlay"]
+                let focusOverlay = frameBox.frames["clove.detail.photoCornerOverlay"],
+                frameBox.frames["clove.detail.preparation.progress"] != nil,
+                frameBox.frames["clove.detail.focusToggle"] != nil,
+                frameBox.frames["clove.detail.fileName"] != nil,
+                frameBox.frames["clove.detail.zoom"] != nil
             else {
                 return false
             }

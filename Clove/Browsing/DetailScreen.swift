@@ -230,7 +230,7 @@ struct DetailScreen: View {
             dismissAllReviewedToast()
         }
         .task(id: undoToast?.id) {
-            guard let toastID = undoToast?.id else { return }
+            guard let toastID = undoToast?.id, !TestLibrary.keepsMoveToast else { return }
             try? await Task.sleep(for: DetailUndoToast.autoDismissDelay)
             guard !Task.isCancelled, undoToast?.id == toastID else { return }
             dismissUndoToast()
