@@ -345,7 +345,6 @@ final class DetailZoomContainerView: UIView, UIScrollViewDelegate, UIGestureReco
                     probe.nativeEdge = Int(max(bounds.width, bounds.height))
                     return
                 }
-                probe.nativeEdge = nil
                 guard window != nil else { return }
                 // An attached window can acquire its scene later without moving the view again.
                 try? await Task.sleep(for: .milliseconds(100))

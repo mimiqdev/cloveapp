@@ -363,6 +363,8 @@ struct DetailMarkingView: View {
             }
             .task(id: previewRequest) {
                 if let screenPixels = previewRequest.screenPixels {
+                    guard !(shownPhoto == photo.id && currentWindow?.screenPixels == screenPixels)
+                    else { return }
                     await loadPreview(for: photo, screenPixels: screenPixels)
                 } else if shown == nil {
                     _ = await showPlaceholderWhileLoading(for: photo.id)
