@@ -31,7 +31,7 @@ struct FolderGroupingTests {
 
         await coldGrouping.begin(
             photos: fixture.groupingPhotos, revision: fixture.revision, enabled: true)
-        try await waitUntil {
+        try await waitFor {
             coldProgress.contains { $0.isAnalyzing } && coldProgress.last == .complete
         }
         #expect(coldProgress.first == .analyzing(completed: 0, total: 2))
@@ -73,7 +73,7 @@ struct FolderGroupingTests {
 
         // Calling Run again after a warm hit must bypass the cache and re-analyze.
         await warmGrouping.runAgain(photos: fixture.groupingPhotos)
-        try await waitUntil {
+        try await waitFor {
             warmProgress.contains { $0.isAnalyzing } && warmProgress.last == .complete
         }
         #expect(warmProgress.contains(.analyzing(completed: 0, total: 2)))
@@ -99,7 +99,7 @@ struct FolderGroupingTests {
 
         await coldGrouping.begin(
             photos: fixture.groupingPhotos, revision: fixture.revision, enabled: true)
-        try await waitUntil {
+        try await waitFor {
             coldProgress.contains { $0.isAnalyzing } && coldProgress.last == .complete
         }
         await coldGrouping.close()
@@ -122,7 +122,7 @@ struct FolderGroupingTests {
 
         await recalibrated.begin(
             photos: fixture.groupingPhotos, revision: fixture.revision, enabled: true)
-        try await waitUntil {
+        try await waitFor {
             recalibratedProgress.contains { $0.isAnalyzing }
                 && recalibratedProgress.last == .complete
         }
@@ -212,7 +212,7 @@ struct FolderGroupingTests {
             ])
 
         // Wait for burst 1 to refine and publish while burst 2 is still blocked.
-        try await waitUntil {
+        try await waitFor {
             published.last?.map(\.members) == [
                 [groupingPhotos[1].id, groupingPhotos[2].id],
                 [groupingPhotos[3].id, groupingPhotos[4].id],
@@ -224,7 +224,7 @@ struct FolderGroupingTests {
         #expect(Set(started.prefix(4)).isSuperset(of: ["a.jpg", "b.jpg", "c.jpg"]))
 
         await gate.releaseHeld()
-        try await waitUntil {
+        try await waitFor {
             progressHistory.contains { $0.isAnalyzing } && progressHistory.last == .complete
         }
         #expect(progressHistory.contains(.analyzing(completed: 5, total: 5)))
@@ -350,7 +350,7 @@ struct FolderGroupingTests {
             photos: groupingPhotos,
             revision: GroupingInputRevision(rawValue: "dynamic-thresholds"),
             enabled: true)
-        try await waitUntil {
+        try await waitFor {
             progressHistory.contains { $0.isAnalyzing } && progressHistory.last == .complete
         }
         #expect(published.last?.map(\.members) == [[groupingPhotos[0].id, groupingPhotos[1].id]])
@@ -362,7 +362,7 @@ struct FolderGroupingTests {
         await grouping.setThresholds(
             GroupingThresholds(timeWindow: .twoSeconds, sensitivity: .tight),
             photos: groupingPhotos)
-        try await waitUntil {
+        try await waitFor {
             progressHistory.contains { $0.isAnalyzing } && progressHistory.last == .complete
         }
         #expect(published.last?.isEmpty == true)
@@ -474,10 +474,10 @@ struct FolderGroupingTests {
             photos: groupingPhotos,
             revision: GroupingInputRevision(rawValue: "close-mid-analysis"),
             enabled: true)
-        try await waitUntil {
+        try await waitFor {
             disabledProgress.contains(.analyzing(completed: 1, total: 2))
         }
-        try await waitUntil { await closeGate.waiterCount == 1 }
+        try await waitFor { await closeGate.waiterCount == 1 }
         let closeTask = Task { await closeGrouping.close() }
         try await Task.sleep(for: .milliseconds(20))
         await closeGate.releaseHeld()
@@ -553,7 +553,7 @@ struct FolderGroupingTests {
             photos: groupingPhotos,
             revision: GroupingInputRevision(rawValue: "ten-burst"),
             enabled: true)
-        try await waitUntil { progressHistory.last == .complete }
+        try await waitFor { progressHistory.last == .complete }
 
         let analyzingCounts = progressHistory.compactMap { progress -> Int? in
             guard case .analyzing(let completed, let total) = progress else { return nil }
@@ -569,20 +569,6 @@ struct FolderGroupingTests {
 
         await grouping.close()
         await session.end()
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(60),
-        _ condition: @escaping @MainActor () async -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while await !condition() {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for condition")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }
 

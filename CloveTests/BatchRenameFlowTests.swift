@@ -174,7 +174,7 @@ struct BatchRenameFlowTests {
             id: UUID(), current: DetailNeighbour(photo: identity, position: 0),
             neighbours: [], direction: 1, mode: .rawFirst, screenPixels: 1000)
         let loading = Task { await pixels.load(window, thumbnails: SampleGridThumbnails()) }
-        for _ in 0..<100 where source.releaseScreen == nil { await Task.yield() }
+        try await waitFor { source.releaseScreen != nil }
         #expect(source.releaseScreen != nil)
         pixels.setZoomed(true)
         #expect(source.needs == [.preview, .screenRender])
@@ -193,13 +193,13 @@ struct BatchRenameFlowTests {
         let photo = try #require(browsing.photos.first)
         browsing.toggleSelection(photo.id)
         browsing.apply(.label(ColourLabel(colour: .blue)), to: photo.id)
-        for _ in 0..<100 where library.releaseWrite == nil { await Task.yield() }
+        try await waitFor { library.releaseWrite != nil }
         #expect(library.releaseWrite != nil)
         let flow = BatchRenameFlow(browsing: browsing)
         flow.options.prefix = "Held_"
         await flow.prepare(rejectsFolderName: .defaultFolderName)
         let running = Task { await flow.rename {} }
-        for _ in 0..<100 where !flow.isRunning { await Task.yield() }
+        try await waitFor { flow.isRunning }
         #expect(flow.isRunning)
         #expect(!browsing.canMark)
         #expect(!flow.canRename)
@@ -222,7 +222,7 @@ struct BatchRenameFlowTests {
         try FileManager.default.moveItem(
             at: first, to: fixture.photos.appendingPathComponent("1.jpg"))
         await fixture.browsing.reopenOpenFolder()
-        try await fixture.waitForScan()
+        try await waitFor { !fixture.browsing.isFolderOpening }
         fixture.browsing.clearSelection()
         for photo in fixture.browsing.photos { fixture.browsing.toggleSelection(photo.id) }
         let reordered = BatchRenameFlow(browsing: fixture.browsing)
@@ -476,9 +476,8 @@ private final class RenameFixture {
         browsing = BrowsingModel(library: library)
         await browsing.openPickedFolder(photos)
         browsing.setOrder(.fileName)
-        for _ in 0..<1000 {
-            if !browsing.isFolderOpening && browsing.photos.count >= 3 { break }
-            try await Task.sleep(for: .milliseconds(5))
+        try await waitFor("folder scan finished") { [browsing] in
+            !browsing.isFolderOpening && browsing.photos.count >= 3
         }
         selected = browsing.photos.filter { ["a", "b", "c"].contains($0.id.stem) }
         #expect(selected.count == 3)
@@ -487,13 +486,6 @@ private final class RenameFixture {
 
     func flow() -> BatchRenameFlow { BatchRenameFlow(browsing: browsing) }
     func removeFiles() { try? FileManager.default.removeItem(at: root) }
-    func waitForScan() async throws {
-        for _ in 0..<1000 {
-            if !browsing.isFolderOpening { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        throw RenameFlowError.rescanFailed
-    }
 }
 
 private final class FailingRenameFiles: PhotoFileSystem, @unchecked Sendable {

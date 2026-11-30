@@ -2,7 +2,6 @@ import CloveCore
 import CloveImaging
 import CoreGraphics
 import Foundation
-import Observation
 import SwiftUI
 import Testing
 
@@ -16,34 +15,22 @@ struct DetailProgressiveDecodePresentationTests {
 
     private actor GateClock {
         private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
-        private var countObservers:
-            [(id: UUID, targetCount: Int, continuation: CheckedContinuation<Void, Never>)] = []
+        var pendingCount: Int { waiters.count }
 
         func sleep(for _: Duration) async throws {
             let waiterID = UUID()
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     waiters.append((id: waiterID, continuation: continuation))
-                    notifyCountObservers()
                 }
             } onCancel: {
                 Task { await self.cancel(id: waiterID) }
             }
         }
 
-        func waitUntilPendingCount(equals targetCount: Int) async {
-            if waiters.count == targetCount { return }
-            let observerID = UUID()
-            await withCheckedContinuation { continuation in
-                countObservers.append(
-                    (id: observerID, targetCount: targetCount, continuation: continuation))
-            }
-        }
-
         func advance() -> Bool {
             guard !waiters.isEmpty else { return false }
             let next = waiters.removeFirst()
-            notifyCountObservers()
             next.continuation.resume(returning: ())
             return true
         }
@@ -51,39 +38,9 @@ struct DetailProgressiveDecodePresentationTests {
         private func cancel(id: UUID) {
             guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
             let removed = waiters.remove(at: index)
-            notifyCountObservers()
             removed.continuation.resume(throwing: CancellationError())
         }
 
-        private func notifyCountObservers() {
-            var remaining:
-                [(id: UUID, targetCount: Int, continuation: CheckedContinuation<Void, Never>)] = []
-            for observer in countObservers {
-                if waiters.count == observer.targetCount {
-                    observer.continuation.resume()
-                } else {
-                    remaining.append(observer)
-                }
-            }
-            countObservers = remaining
-        }
-    }
-
-    private func waitForPhase(
-        _ expected: RawProgressiveDecodePhase,
-        on controller: RawProgressiveDecodeController
-    ) async {
-        while controller.phase != expected {
-            await withCheckedContinuation { continuation in
-                withObservationTracking {
-                    _ = controller.phase
-                } onChange: {
-                    Task { @MainActor in
-                        continuation.resume()
-                    }
-                }
-            }
-        }
     }
 
     private static let dummyCGImage: CGImage = {
@@ -333,10 +290,10 @@ struct DetailProgressiveDecodePresentationTests {
                 startingUpgrade: true
             )
         )
-        await clock.waitUntilPendingCount(equals: 1)
+        try await waitFor { await clock.pendingCount == 1 }
         #expect(controller.phase == .gating)
         #expect(await clock.advance())
-        await waitForPhase(.decodingPreview, on: controller)
+        try await waitFor { controller.phase == .decodingPreview }
         #expect(controller.phase == .decodingPreview)
 
         DetailProgressiveDecodeSupport.settle(
@@ -407,7 +364,7 @@ struct DetailProgressiveDecodePresentationTests {
                 startingUpgrade: true
             )
         )
-        await clock.waitUntilPendingCount(equals: 1)
+        try await waitFor { await clock.pendingCount == 1 }
 
         // While waiting at scale 1.0 with unknown native size, explicit zoomMode = .fullResolution
         // keeps progressive state eligible and resolves label `"100%"` in both Detail and Compare.
@@ -434,7 +391,7 @@ struct DetailProgressiveDecodePresentationTests {
 
         // Crossing 250 ms surfaces `100% · Preview` even while scale remains at 1.0.
         #expect(await clock.advance())
-        await waitForPhase(.decodingPreview, on: controller)
+        try await waitFor { controller.phase == .decodingPreview }
 
         let showsDecoding = DetailProgressiveDecodeSupport.showsProgressiveState(
             scale: 1.0,
@@ -579,9 +536,9 @@ struct DetailProgressiveDecodePresentationTests {
                 startingUpgrade: true
             )
         )
-        await clock.waitUntilPendingCount(equals: 1)
+        try await waitFor { await clock.pendingCount == 1 }
         #expect(await clock.advance())
-        await waitForPhase(.decodingPreview, on: controller)
+        try await waitFor { controller.phase == .decodingPreview }
 
         // Manual pinch slightly past 100% stays eligible and retains the active decode gate.
         let scaleAbove100 = fullResScale * 1.35
